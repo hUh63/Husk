@@ -406,86 +406,21 @@
 | 宿主 X server 拿不到 DRM 渲染节点 → DRI3 不可用 → 客户窗口无法合成 | ⛔ 宿主侧（非驱动欠账） | evidence **371** §4：app 进程 fd 只有 `/dev/kgsl-3d0`（无 `/dev/dri/*`）；guest `/dev/dri/renderD128` 是 shim 假节点且 `adreno_ioctl()` 只答 `DRM_IOCTL_VERSION`；`MESA-EGL: DRI3 error: Could not get DRI3 device`（`platform_x11_dri3.c:517`，语义为「扩展在、`x11_dri3_open` 失败」）。解决方向两条：A 走 WD/Wayland（合成器在 guest 内）；B 补 KGSL 版 DRM 翻译 **且** 宿主能提供 DRM 节点 |
 
 
-## 22 · Wayland(WD) 呈现链（立项 2026-11-28）
+## 22 · Wayland(WD) 呈现链（口径与归属）
 
-> **口径更正（用户 2026-11-28）**：高通与天玑**最终都走 WD**，不是「高通走 WD、天玑留 X11」。
-> X11 只是当前能跑的过渡形态。两条线共用同一套呈现链实现，只有 GPU 驱动链不同
-> （高通 Turnip + KGSL / 天玑 PanVK + kbase）。
+> **口径（2026-11-28 用户更正）**：高通与天玑**最终都走 WD**，X11 只作过渡；两条线共用同一套呈现链，
+> 只有 GPU 驱动链不同（高通 Turnip + KGSL / 天玑 PanVK + kbase）。
 
-### 22.1 早就跑通的部分（自己仓库的证据，别重复造）
+**实现与缺陷记账不在本仓库**：WD 的协议、daemon、mutter 后端补丁、输入语义、缺陷账本（W1–W24）
+全部在 **HuskWD** 仓库（GPL-3.0，发布名 `HuskWD-<ver>-qcom` / `-mtk`）。
 
-| 能力 | 证据 |
+本仓库只留两件事：
+
+| 归属 | 内容 |
 |---|---|
-| mutter 46 `--headless` 起成 Wayland 合成器，`libmutter: Created surfaceless renderer without GPU`，渲染走 zink→PanVK | evidence 97 |
-| GNOME Shell 46 作为 Wayland 显示服务器，GTK4 客户端能连 | evidence 101 |
-| ScreenCast / RemoteDesktop 的 D-Bus 接口可用 | evidence 97 |
+| GPU 驱动侧 | 源码构建 Turnip（`vendor/turnip/`、evidence 371）、按芯片补丁入口 `CHIP_PATCHES`、**H67**（A825 GMEM 路径 → `TU_DEBUG=sysmem`，evidence 376） |
+| 结论口径 | H63（X11 → WD 迁移）在本仓库只记状态，细节指向 HuskWD |
 
-结论：**「合成器在 guest 里跑 Wayland」这一半 11-23 就成立了**；缺的只有把它的输出送上
-Android 屏这一跳。
-
-### 22.2 这一跳的方案：Anland 式 dmabuf 链
-
-三个角色：Android 侧消费者拥有 buffer 并负责上屏；daemon 只在两者之间搬 fd（`SCM_RIGHTS`），
-对 fd 语义不透明；guest 里的合成器把它当渲染目标。四条通道：control（AF_UNIX）、data
-（socketpair，带 dmabuf 集与输入/输出事件）、buf_ready（eventfd）、fence（socketpair + 可选
-fence fd），外加 4 字节 shm 索引页；`MAX_BUFS=8`；帧头 8 字节 `{type,size}`。
-
-消费者拥有资源这一条很关键：**buffer 由 Android 端分配，合成器只往里画**，所以 guest 侧
-不需要 gbm、不需要自己分配显存、也不需要 render node。
-
-### 22.3 代码级证据（2026-11-28 读源码，可复算）
-
-| 结论 | 证据 |
-|---|---|
-| 不需要 DRM/KMS 节点：anland 后端用 `META_BACKEND_NATIVE_MODE_HEADLESS` 构造 | anland mutter 补丁 `create_anland_backend()` |
-| headless 不枚举 GPU：`needs_outputs = !(mode & HEADLESS)` | mutter **46.0** `src/backends/native/meta-backend-native.c:203` |
-| 无 `gpu_kms` 时自动降级为 surfaceless 渲染器 | mutter 46.0 `meta-renderer-native.c:2002` |
-| surfaceless 渲染设备用 `EGL_PLATFORM_SURFACELESS_MESA` | mutter 46.0 `meta-render-device-surfaceless.c:53` |
-| 画面进 buffer：`meta_renderer_native_create_dma_buf_framebuffer()` → `meta_egl_create_dmabuf_image()` | mutter 46.0 `:630` / `:662`；anland 补丁在此加 `EGL_EXT_image_dma_buf_import` 与 `_modifiers` 检查与线性回退 |
-| KWin 侧同样 surfaceless | anland `producers/kde/anland_backend/src/backends/anland/anland_egl_backend.cpp:573` |
-
-合起来：**我们 guest 的 mutter 46 已有骨架，端口是接线，不是改架构。**
-
-### 22.4 无效变量（更正）
-
-`ANLAND_NO_DRM_DEVICE`、`ANLAND_DRM_DEVICE` 在 `SuperTurtleDev/anland` 与
-`lfdevs/anland-termux` 的代码里 **0 命中**（只在 lfdevs 的文档/脚本里出现，`startgnome-anland.sh`
-里还先 `unset` 它）；`TURNIP_KMD`、`FD_FORCE_KGSL` 同样 0 命中。**一个都不要设。**
-
-### 22.5 vendor 快照
-
-`HuskWD` 仓库 `src/anland/`：上游 `SuperTurtleDev/anland` 分支 `legacy`、commit `c1f3916`、
-GPL-3.0，含 `PROVENANCE.md` 与 `SHA256SUMS`（61 个文件）。不用 `main`（协议 V3 剪贴板双向、
-ABI 与 V2 不兼容）的理由写在 PROVENANCE 里。
-
-### 22.6 待办
-
-| # | 事项 | 状态 |
-|---|---|---|
-| 1 | vendor 源码快照 + `PROVENANCE` + `SHA256SUMS` | ✅ 已落 |
-| 2 | `HuskWD` 仓库 `tools/ci/audit-anland-bundle.sh` 进那边的 `make check`（协议常量、消息号、SHA-256） | ✅ 在 HuskWD 仓库内实跑 `anland bundle: PASS (61 files, c1f3916f)`；husk 侧不再需要该门禁 |
-| 3 | mutter 46 端口差异清单（逐函数） | ✅ `HuskWD` 仓库 `docs/design/wd-mutter46-port.md`：65 hunk 中 48 直接应用、17 失败（11 文件），失败集中在 HDR/色彩与 Xwayland |
-| 4 | EGL surfaceless + dmabuf import 的 Go/No-Go 自检（真机） | ✅ **PASS 15/0**：evidence **372** —— surfaceless EGL 1.5、`EGL_EXT_image_dma_buf_import(_modifiers)` 都在、`zink Vulkan 1.4(Adreno 825 MESA_TURNIP)`、导入 Turnip 导出的 dma-buf 后 FBO complete、Vulkan 侧回读字节正确（`B=230 G=51 R=102 A=255`）。探针：`HuskWD` 仓库 `tools/probe/wd-egl-dmabuf-probe.c` |
-| 5 | 端口实现（`src/backends/anland/` 只留 display + input） | ✅ **编译 PASS，运行时 NOT VERIFIED**：evidence **373**。补丁 `HuskWD` 仓库 `mutter/mutter-46.2-huskwd.patch`（52 文件 +10311/−26，SHA-256 `423d4caa…`）在干净 46.2 树上 **零 reject** 应用；`meson -Dwd=enabled` + `ninja` **275/275 通过**，`mutter --help` 出现 `--wd` / `--wd-socket`（全用我们自己的名字，不含上游 anland 的命名）。HDR/色彩、剪贴板、音频、相机四模块第一阶段不移植；fence 走同步回退 |
-| 6 | 宿主侧 daemon + consumer + 输入路由（同 uid、socket 在 app 私有目录） | ✅ **已跑通并真机验收**（2026-11-29）：App 侧 `app/src/main/cpp/wd/`（consumer/daemon C 重写）+ `wdproto`，socket 在 app 私有目录、同 uid；首帧上屏、窗口内容、鼠标/键盘输入全部在 OPPO PLE110 上验证 |
-| 7 | 验收：首帧上屏 → 窗口内容正确 → 输入 → 帧率/延迟 → fence → soak → 两链互不影响 | 🟡 **桌面可用已验收，性能与长稳未测**：首帧/满帧重绘 ✅（`HUSK_WD_PAINT fb=2362x1080 scale=1.00 full=1`）；窗口内容正确 ✅（dock/顶栏/应用窗口；横屏左边缘脏块由 H67 解决）；鼠标 ✅、键盘 ✅、直接触摸按上游纯触摸 ✅；**帧率/延迟 ⬜、fence ⬜（同步回退）、soak ⬜、两链互不影响 ⬜** |
-| 8 | 社区实现清点，确定借哪份代码 | ✅ `HuskWD` 仓库 `docs/design/wd-prior-art.md`：A/B/C 三类架构；合成器必须在 guest（只有 Anland 能跑 mutter）；上屏照 Piperella（EGL）或 Xtr126（`ASurfaceTransaction_setBuffer`，与我们现有链一致） |
-| 9 | **许可边界**：Husk 是 Apache-2.0，Anland/Piperella/Xtr126/DroidNative/Portal 全是 GPL-3.0 | ✅ **已定（2026-11-28 用户决定：单独标识）**：运行时本体保持 Apache-2.0，WD 组件单独 GPL-3.0 标识；许可全文与义务说明在 `HuskWD` 仓库、口径见 `HuskWD` 仓库 `docs/design/wd-license.md`；发布门禁剩「打包内塞两份许可 + `audit-runtime-package.sh` 断言」 |
-
-### 22.6b 端口过程中真踩到的 46↔48 差异（可复算，详见 evidence 373 §3）
-
-`meson.options`→`meson_options.txt`、`init_post`→`post_init`、`ClutterFrameInfo` 两个计数器合成一个
-`frame_counter`、`COGL_FEATURE_ID_SYNC_FD` 在 46 不存在（改同步渲染）、
-`clutter_stage_view_present/replace_framebuffer` 46 没有（本次补上钩子）、
-`meta_renderer_native_create_dma_buf_framebuffer()` 46 是单平面且 fd 传值、
-`_MetaBackendNative` 结构体 46 藏在 .c 里（提到私有头供派生）、
-46 没有 `meta_virtual_input_device_native_get_seat_native()`（用 `virtual_native->seat`）、
-`constrain_coordinates()` 46 还是 `float *` 出参。
-
-### 22.7 两条 SoC 的分工
-
-同一实现，两个 GPU profile：高通 `@GPU_FAMILY=adreno-kgsl`（Turnip + zink）先做；天玑
-`@GPU_FAMILY=mali-kbase`（PanVK + zink）随后只换 profile，呈现链与协议不动。
 
 ## 23 · 缺陷账本全量索引（118 条，原 `docs/design/defect-ledger.md`）
 
