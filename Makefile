@@ -4,7 +4,6 @@
 #   make lint    formatting gate (what CI runs)
 #   make test    unit tests; needs an arm64 Linux host (the shim is inline asm)
 #   make loader  rebuild the embedded loader into the APK's jniLibs
-#   make apk     loader + ArkTS-free Rust app .so + Gradle assembleDebug
 #   make bench   three-runner benchmark (needs a device)
 #   make gate-a  the 38-item acceptance gate + path/V4L2/DRM probes (needs a device)
 #   make server-parity  90-item Linux surface matrix; Rust libc checks (needs a device)
@@ -23,7 +22,7 @@ HUSK_TOOLS  := runtime/target/debug/husk-tools
 NDK_BIN     := $(if $(filter %/bin,$(NDK)),$(NDK),$(NDK)/bin)
 GUEST_SYSROOT ?= /tmp/nr-toolchain/root
 
-.PHONY: all check lint test test-device tools nr-tools loader preloads apk bench gate-a readback-audit gpu-audit gpu-soak camera-audit audio-audit server-parity virt-race docs dist clean version-check version-bump release-audit \
+.PHONY: all check lint test test-device tools nr-tools loader preloads bench gate-a readback-audit gpu-audit gpu-soak camera-audit audio-audit server-parity virt-race docs dist clean version-check version-bump release-audit \
         libc-patch libc-verify
 
 all: lint check version-check
@@ -217,32 +216,6 @@ preloads:
 	  CARGO_PROFILE_RELEASE_STRIP=symbols \
 	  cargo build --release --target $(TARGET) -p v4l2-preload
 	@sh tools/ci/audit-preload-exports.sh "$(NM)"
-
-# The APK is two native pieces and one Gradle skeleton: the embedded loader
-# (jniLibs/libld.so) and the App's own .so (jniLibs/libhuskapp.so). Both are
-# build outputs and neither is tracked, so a clean clone builds them here.
-JNI := app/app/src/main/jniLibs/arm64-v8a
-CC_ANDROID := $(NDK_BIN)/aarch64-linux-android24-clang
-
-apk:
-	@test -n "$$NDK" || { echo "set NDK=<ndk>/bin (needs clang, llvm-objcopy, llvm-ar)" >&2; exit 1; }
-	@$(MAKE) --no-print-directory loader
-	mkdir -p $(JNI)
-	# Xlorie-era builds left this file behind in the ignored jniLibs directory;
-	# AGP would package any stale .so even after the source dependency is gone.
-	rm -f $(JNI)/libXlorie.so
-	CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$(CC_ANDROID) \
-	CC_aarch64_linux_android=$(CC_ANDROID) AR_aarch64_linux_android=$(NDK_BIN)/llvm-ar \
-	  cargo build --release --manifest-path app-rs/Cargo.toml --target aarch64-linux-android \
-	    --lib --bin husk-session-guard
-	cp app-rs/target/aarch64-linux-android/release/libhuskapp.so $(JNI)/
-	# Android only extracts/executes native libraries below jniLibs. Keep the
-	# guard's .so suffix so the package manager extracts it, even though it is a
-	# PIE executable rather than a shared library.
-	cp app-rs/target/aarch64-linux-android/release/husk-session-guard $(JNI)/libhuskguard.so
-	chmod 755 $(JNI)/libhuskguard.so
-	cd app && ./gradlew :app:assembleDebug
-	@ls -l $(JNI) app/app/build/outputs/apk/debug/*.apk
 
 # 第 8 轮的发行树验收：从 tar 装一棵树，然后体检 + 门禁 A + 读回套一次跑完。
 #   make release-tree-check DEV=<serial> TAR=/tmp/husk-desktop.tar.gz

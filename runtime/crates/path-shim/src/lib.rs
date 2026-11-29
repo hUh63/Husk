@@ -196,6 +196,7 @@ const SYS_INOTIFY_ADD_WATCH: usize = 27;
 const SYS_TRUNCATE: usize = 45;
 const SYS_CONNECT: usize = 203;
 const SYS_BIND: usize = 200;
+const SYS_ACCEPT4: usize = 242;
 
 const AF_UNIX: u16 = 1;
 const UNIX_PATH_MAX: usize = 108;
@@ -10862,6 +10863,27 @@ pub unsafe extern "C" fn system(cmd: *const CChar) -> CInt {
     // The shell can carry a command that died from a signal; keep the wait
     // status shape system(3) documents rather than flattening it to 0..255.
     st
+}
+
+// ------------------------------------------------------------- accept(2)
+//
+// aarch64 has accept(2) (nr 202), but the seccomp profile Android installs on
+// app processes answers it with ENOSYS. Measured on PLE110: the descriptor is a
+// real SOCK_STREAM (fstat/getsockopt both clean), accept() still returns
+// errno=38. Everything that runs inside an Android app is expected to use
+// accept4, and Xwayland's xtrans only ever calls accept() - so Xwayland died on
+// its first client and took the Shell with it ("X Wayland crashed; exiting").
+// PRoot's container builds route accept to accept4 for exactly this reason; we
+// do the same here.
+#[no_mangle]
+pub unsafe extern "C" fn accept(sockfd: CInt, addr: *mut u8, addrlen: *mut u32) -> CInt {
+    ret_or_errno(syscall4(
+        SYS_ACCEPT4,
+        sockfd as usize,
+        addr as usize,
+        addrlen as usize,
+        0,
+    ))
 }
 
 // ------------------------------------------------------------- Unix sockets
