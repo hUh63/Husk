@@ -512,6 +512,12 @@ ABI 与 V2 不兼容）的理由写在 PROVENANCE 里。
 | 11 | 天玑（Mali + PanVK）同步走 WD | 后续 |
 | 12 | 持久化（会话重启后状态保持）**已判为不需要**，按用户 2026-11-29 决定不再单列 | 关闭 |
 
+### 22.8b 发布命名（2026-11-29 用户决定：按 SoC 后缀，不用分支）
+
+`husk-wd-<ver>-qcom`（高通 / Adreno + KGSL + Turnip / zink，**当前唯一在发**，`0.1.5-qcom`）
+· `husk-wd-<ver>-mtk`（天玑 / Mali + PanVK + kbase，**尚未开始**）。
+两条线共用同一套协议与 daemon，只差 GPU profile 与驱动侧补丁；仓库不切分支。
+
 ### 22.7 两条 SoC 的分工
 
 同一实现，两个 GPU profile：高通 `@GPU_FAMILY=adreno-kgsl`（Turnip + zink）先做；天玑
