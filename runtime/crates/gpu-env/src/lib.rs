@@ -149,12 +149,81 @@ fn add_missing_defaults(existing: &str, required: &[&str]) -> String {
     updated
 }
 
-fn write_guest_gpu_defaults(rootfs: &Path, family: &str, icd: &str, body: &str, required: &[&str]) {
+/// 单颗芯片的补丁（按 GPU 型号命中才追加）。
+///
+/// 这是**唯一**的芯片补丁入口，新增芯片只往 `CHIP_PATCHES` 里加一条即可：
+/// 不要在各处散落 `if model == ...`，也不要写进共享的 `gpu-env.extra`
+/// （那个文件对所有设备生效，会让无关机型吃补丁）。
+pub struct ChipPatch {
+    /// 归一化后的型号子串（小写、只剩字母数字、去掉 `tm`，如 `adreno825`）
+    pub model: &'static str,
+    /// 追加到 `etc/husk/gpu-env` 的行；`!K=V` = 覆盖既有值，`K=V` = 缺失才补
+    pub env: &'static [&'static str],
+    /// 为什么、以及对应缺陷编号
+    pub why: &'static str,
+}
+
+pub const CHIP_PATCHES: &[ChipPatch] = &[ChipPatch {
+    model: "adreno825",
+    // H67：825 的 gmem/sysmem 参数上游与 mesa-tu8 都没在实机上验过，
+    // 横屏 2362x1080 下最左 ~65px 会出现整屏高的半透明脏柱 + 圆角黑块，
+    // 把 dock 整列挡住；关掉 GMEM 平铺（sysmem）后症状完全消失。
+    // 代价是失去 GMEM 加速，所以**只能对 825 生效**。
+    env: &["!TU_DEBUG=sysmem"],
+    why: "H67 825 GMEM 参数未验证：横屏整列脏块挡住 dock（evidence 376）",
+}];
+
+/// App 在初始化时写入的 GPU 型号（Android 侧读 `kgsl-3d0/gpu_model`，guest 内看不到 /sys）
+const GPU_MODEL_FILE: &str = "etc/husk/gpu-model";
+
+/// 读 `etc/husk/gpu-model`；缺文件或空行返回 `None`。
+pub fn read_gpu_model(rootfs: &Path) -> Option<String> {
+    std::fs::read_to_string(rootfs.join(GPU_MODEL_FILE))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 型号归一化：`Adreno825` / `Adreno (TM) 825` / `adreno-825` 都归到 `adreno825`。
+pub fn normalize_gpu_model(model: &str) -> String {
+    let mut out: String = model
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    out = out.replace("tm", "");
+    out
+}
+
+/// 命中该型号的补丁；没有型号或没命中返回 `None`。
+pub fn chip_patch(model: &str) -> Option<&'static ChipPatch> {
+    let normalized = normalize_gpu_model(model);
+    CHIP_PATCHES.iter().find(|p| normalized.contains(p.model))
+}
+
+/// 交给 `execve` 的环境行（去掉 `!` / `-` 前缀，那两个前缀只对 guest 环境文件有意义）。
+fn exec_form(line: &str) -> String {
+    let line = line.trim();
+    line.strip_prefix('!')
+        .or_else(|| line.strip_prefix('-'))
+        .unwrap_or(line)
+        .to_string()
+}
+
+fn write_guest_gpu_defaults(
+    rootfs: &Path,
+    family: &str,
+    icd: &str,
+    body: &str,
+    required: &[&str],
+    chip: &[&str],
+) {
     let path = rootfs.join("etc/husk/gpu-env");
     let family_line = format!("@GPU_FAMILY={family}");
     if let Ok(existing) = std::fs::read_to_string(&path) {
         if existing.contains(&family_line) && existing.contains(icd) {
-            let migrated = add_missing_defaults(&existing, required);
+            let mut migrated = add_missing_defaults(&existing, required);
+            migrated = add_missing_defaults(&migrated, chip);
             if migrated != existing {
                 let _ = atomic_write(&path, &migrated);
             }
@@ -166,10 +235,11 @@ fn write_guest_gpu_defaults(rootfs: &Path, family: &str, icd: &str, body: &str, 
 __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json\n\
 {body}"
     );
+    let defaults = add_missing_defaults(&defaults, chip);
     let _ = atomic_write(&path, &defaults);
 }
 
-fn ensure_mali_defaults(rootfs: &Path, icd: &str) {
+fn ensure_mali_defaults(rootfs: &Path, icd: &str, chip: &[&str]) {
     write_guest_gpu_defaults(
         rootfs,
         "mali-kbase",
@@ -186,10 +256,11 @@ MESA_GLES_VERSION_OVERRIDE=3.2\n\
 GSK_RENDERER=cairo\n"
         ),
         &[PANVK_DXVK_COMPAT_DEFAULT],
+        chip,
     );
 }
 
-fn ensure_adreno_defaults(rootfs: &Path, icd: &str, native_gl: bool) {
+fn ensure_adreno_defaults(rootfs: &Path, icd: &str, native_gl: bool, chip: &[&str]) {
     let gl_lines = if native_gl {
         "!MESA_LOADER_DRIVER_OVERRIDE=kgsl\n!GALLIUM_DRIVER=freedreno\n"
     } else {
@@ -211,6 +282,7 @@ vblank_mode=0\n\
 {gl_lines}"
         ),
         &[],
+        chip,
     );
 }
 
@@ -233,6 +305,11 @@ pub fn build(
     software: bool,
 ) -> Vec<String> {
     let mut env = Vec::new();
+    // 每芯片补丁：只有 `etc/husk/gpu-model` 命中某个 `ChipPatch` 才生效。
+    let chip: &[&str] = read_gpu_model(rootfs)
+        .and_then(|m| chip_patch(&m))
+        .map(|p| p.env)
+        .unwrap_or(&[]);
     if software {
         env.push("HUSK_GPU=llvmpipe".to_string());
         env.push("LIBGL_ALWAYS_SOFTWARE=1".to_string());
@@ -262,7 +339,7 @@ pub fn build(
             PANVK_DRIVERS,
             PANVK_SOURCE_ICDS,
         ) {
-            ensure_mali_defaults(rootfs, icd);
+            ensure_mali_defaults(rootfs, icd, chip);
             env.push(format!("VK_ICD_FILENAMES={icd}"));
             env.push(format!("VK_DRIVER_FILES={icd}"));
             env.push("MESA_LOADER_DRIVER_OVERRIDE=zink".to_string());
@@ -278,7 +355,7 @@ pub fn build(
             FREEDRENO_SOURCE_ICDS,
         ) {
             let native_gl = freedreno_native_gl(rootfs);
-            ensure_adreno_defaults(rootfs, icd, native_gl);
+            ensure_adreno_defaults(rootfs, icd, native_gl, chip);
             env.push(format!("VK_ICD_FILENAMES={icd}"));
             env.push(format!("VK_DRIVER_FILES={icd}"));
             env.push("TURNIP_KMD=kgsl".to_string());
@@ -293,6 +370,10 @@ pub fn build(
                 env.push("GALLIUM_DRIVER=zink".to_string());
             }
         }
+    }
+
+    for line in chip {
+        env.push(exec_form(line));
     }
 
     env
@@ -475,4 +556,63 @@ mod tests {
         assert!(!preserved.contains("PANVK_DXVK_COMPAT=0\n"));
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    fn adreno_root(name: &str) -> std::path::PathBuf {
+        let root = test_dir(name);
+        write(&root.join("usr/share/glvnd/egl_vendor.d/50_mesa.json"), b"{}");
+        write(
+            &root.join(FREEDRENO_SOURCE_ICDS[0]),
+            b"{\"ICD\":{\"api_version\":\"1.4.352\",\"library_path\":\"/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so\"}}",
+        );
+        write(&root.join(FREEDRENO_DRIVERS[0]), b"driver");
+        root
+    }
+
+    #[test]
+    fn normalizes_gpu_model_spellings() {
+        for raw in ["Adreno825", "Adreno (TM) 825", "adreno-825", "ADRENO825"] {
+            assert_eq!(normalize_gpu_model(raw), "adreno825", "raw={raw}");
+        }
+    }
+
+    #[test]
+    fn only_a825_matches_a_chip_patch() {
+        assert!(chip_patch("Adreno825").is_some());
+        assert!(chip_patch("Adreno (TM) 825").is_some());
+        // 830 是 lfdevs 正式支持的型号，绝不能吃 825 的 sysmem 补丁
+        assert!(chip_patch("Adreno (TM) 830").is_none());
+        assert!(chip_patch("Adreno 740").is_none());
+        assert!(chip_patch("Mali-G715").is_none());
+        assert!(chip_patch("").is_none());
+    }
+
+    #[test]
+    fn a825_build_persists_chip_patch_into_guest_env() {
+        let root = adreno_root("gpu-a825-chip-patch");
+        write(&root.join(GPU_MODEL_FILE), b"Adreno825\n");
+
+        let env = build(&root, false, true, false);
+        // exec 形态不带 `!` 前缀
+        assert!(env.iter().any(|v| v == "TU_DEBUG=sysmem"), "env={env:?}");
+
+        let guest = std::fs::read_to_string(root.join("etc/husk/gpu-env")).unwrap();
+        assert!(guest.contains("!TU_DEBUG=sysmem"), "guest={guest}");
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn other_adreno_models_do_not_get_the_a825_patch() {
+        let root = adreno_root("gpu-a830-no-chip-patch");
+        write(&root.join(GPU_MODEL_FILE), b"Adreno (TM) 830\n");
+
+        let env = build(&root, false, true, false);
+        assert!(!env.iter().any(|v| v.starts_with("TU_DEBUG=")), "env={env:?}");
+
+        let guest = std::fs::read_to_string(root.join("etc/husk/gpu-env")).unwrap();
+        assert!(!guest.contains("TU_DEBUG"), "guest={guest}");
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
 }
