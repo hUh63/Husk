@@ -7,14 +7,19 @@
 **每条结论都带证据编号**，原始输出在 `docs/design/evidence/`。0.0.1 之前的工程日记（36 条，
 按时间顺序）在 [`docs/design/DEVLOG.md`](docs/design/DEVLOG.md)。
 
-## [0.0.38] - 未发布
+## [0.0.38] - 2026-11-29
 
 ### 变更
 
+- 2026-11-29：**Xwayland 接上了**。aarch64 有 `accept(2)`，但 Android seccomp 对本应用返回 `ENOSYS`；
+  Xwayland 的 xtrans 只调 `accept`，第一个客户端就连不上，报 `_XSERVTransSocketUNIXAccept: accept() failed`，
+  随后 `Failed to init X11 display`、`X Wayland crashed; exiting`，Shell 退出码 1。修法：`accept` 落到
+  `accept4`（nr 242），与 PRoot 同做法，源码在 `runtime/crates/path-shim/src/lib.rs`。真机验收：
+  `X0`/`X1` socket 建出、`X Wayland crashed` 计数 0、xterm 窗口正常显示并可交互。
 - 2026-11-29：**高通端上屏口径订正——从「驱动通、上屏不通」改为「上屏也通」**。上屏走 WD
   （合成器留在 guest 内，输出直接进 Android Surface 的 dmabuf），X11 的宿主 DRI3 阻塞不再是终态问题。
-  实现与缺陷记账在 HuskWD 仓库（`HuskWD-0.1.6-qcom`），本仓库保留 GPU 驱动侧。
-  用户真机验收结论：**动效流畅、应用秒开**（用户结论，非本仓库仪表测量）。
+  实现与缺陷记账在 HuskWD 仓库（`HuskWD-0.1.7-qcom`），本仓库保留 GPU 驱动侧。
+  真机验收结论：**动效流畅、应用秒开**（人工口径，非本仓库仪表测量）。
 - 2026-11-29：`docs/STATUS.md` 新增 §5.2b（WD 上屏链、参考机、验收与未验项），删掉 GPU 行里
   「客户窗口内容上屏 FAIL」的过期口径；`docs/LIMITATIONS.md`、`README.md` 把「Adreno 窗口上屏未通
   （DRI3）」限定为 **X11 路径**并注明 WD 已绕过；README 参考环境改为两条 GPU 链各自的参考机；
@@ -33,14 +38,14 @@
 - **WD（Wayland 直连）呈现链独立成仓库 HuskWD（GPL-3.0）**：协议/daemon/生产者库、mutter 46.2
   后端补丁（52 文件 +10311/−26，干净树零 reject，`ninja` 275/275，`mutter --help` 出现 `--anland`）、
   EGL/dma-buf 真机探针（PASS 15/0）全部搬去那边。**本仓库是运行时，不再携带 WD 源码**，只消费其产物
-  （`libhusk_wd.so`、Anland 版 mutter、`/run/husk/display.sock` 约定）。**上屏状态**：高通端已于 2026-11-29 真机跑通（用户验收：动效流畅、应用秒开）；天玑侧未开始。
+  （`libhusk_wd.so`、Anland 版 mutter、`/run/husk/display.sock` 约定）。**上屏状态**：高通端已于 2026-11-29 真机跑通（验收：动效流畅、应用秒开）；天玑侧未开始，移交 0.0.39。
 
-### 延期账（2026-11-28 登记）
+### 移交 0.0.39（2026-11-28 登记，0.0.38 未做）
 
 - H60 相机预览帧率：能出画面但逐帧刷新，先量基线再改取帧流水线。
 - H61 标准 VA-API 视频 1080p 停摆：720p 通，1080p / High profile 12–25 帧后卡住。
 - H62 VA 资产未进 dist 与 App assets：`husk_drv_video.so`、`libgstvaapi.so`、`vainfo`，随 H61 同批处理。
-- H63 **已立项（不延后）**：Wayland(WD) 呈现链，**高通与天玑最终都走它**，X11 只作过渡；
+- H63 Wayland(WD) 呈现链，**高通与天玑最终都走它**，X11 只作过渡；高通端已交付，天玑端移交 0.0.39；
   方案、代码级证据与待办见 `LEDGER.md` §22。
 
 ### 高通（Adreno / KGSL）链路（2026-11-28）
@@ -1820,7 +1825,6 @@ GTK 应用都走同一套 Mali/PanVK 设备运行时”。
 - 传感器、GPS、USB、蓝牙、NFC、指纹、硬件视频解码、WSI：未开始。
 - 随附 rootfs 里没有浏览器包；Termux 不是支持的环境。
 
-[未发布]: https://github.com/xishanp/Husk/compare/v0.0.36...HEAD
 [0.0.37]: https://github.com/xishanp/Husk/releases/tag/v0.0.37
 [0.0.36]: https://github.com/xishanp/Husk/releases/tag/v0.0.36
 [0.0.35]: https://github.com/xishanp/Husk/releases/tag/v0.0.35

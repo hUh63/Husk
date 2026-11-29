@@ -13,11 +13,11 @@ GOALS 为准，并改这份文件。
 - **可重跑的对比**：一条命令把同一份 rootfs 交给三个运行器，数字与日志都在仓库里
   （[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)）。
 
-## 0.0.38 追加（未发布）
+## 0.0.38 追加（已发布 2026-11-29）
 
 - **高通端 WD 桌面跑通**（2026-11-29）：合成器留在 guest、输出直接进 Android Surface 的 dmabuf，
   Adreno 825 上桌面完整上屏，动效运行在 GPU 上。用户真机验收结论：动效流畅、应用秒开。
-  实现与缺陷记账在 HuskWD（`HuskWD-0.1.6-qcom`），本仓库保留 GPU 驱动侧（Turnip 源码构建 + H67）。
+  实现与缺陷记账在 HuskWD（`HuskWD-0.1.7-qcom`），本仓库保留 GPU 驱动侧（Turnip 源码构建 + H67）。
 - **天玑侧随后**：只换 GPU profile（PanVK + kbase），呈现链不动。
 
 ## 下一步（按挡不挡用户排，不按好玩程度排）

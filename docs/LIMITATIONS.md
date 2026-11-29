@@ -29,7 +29,7 @@ namespace、VM 或独立威胁模型。
 ## 3. X11 是宿主能力；桌面合成器由 HuskWD 提供
 
 桌面**不再是**「缺合成器」的问题：合成器（GNOME 46 + mutter 的 WD 后端）已经作为独立仓库
-**HuskWD** 发布（`HuskWD-0.1.6-qcom`），由宿主 App 启动、把每帧送进 Android Surface 的 dmabuf。
+**HuskWD** 发布（`HuskWD-0.1.7-qcom`），由宿主 App 启动、把每帧送进 Android Surface 的 dmabuf。
 
 Husk 运行资产本身不含 `Xorg`、`Xvfb` 或应用内 X server，最终树里只有 X11 客户端兼容组件
 `Xwayland`，这不能代替 X server；X11 只是过渡形态。

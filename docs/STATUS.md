@@ -163,7 +163,7 @@ SurfaceFlinger 合成上屏，中间没有回读、没有 SHM 拷贝。
 | 参考机 | OPPO PLE110 / SM8735 / Adreno 825 / Android 16 / 2362×1080 横屏 |
 | 驱动链 | 源码构建 Turnip（evidence 371）+ zink；A825 按芯片补丁 `TU_DEBUG=sysmem`（evidence 376） |
 | 上屏 | 2362×1080 桌面完整上屏，dock/顶栏正常，动效运行在 GPU 上，不回落软件渲染 |
-| 验收 | **用户 2026-11-29 真机验收：动效流畅、应用秒开**（用户结论，非本仓库仪表测量） |
+| 验收 | **2026-11-29 真机验收：动效流畅、应用秒开**（用户结论，非本仓库仪表测量） |
 | 未验 | Adreno 长稳 soak、其他 Adreno 型号、天玑侧 WD（PanVK 链） |
 
 ## 6. 与 PRoot 的现场对比
@@ -195,7 +195,7 @@ ls: files/rootfs-full/usr/lib/xorg/Xorg: No such file or directory
 
 - Linux 用户态、设备桥和 GPU 默认值可以独立验收。
 - 桌面由应用侧集成：合成器（GNOME 46 + mutter 的 WD 后端）**已作为独立仓库 HuskWD 发布**
-  （`HuskWD-0.1.6-qcom`），由宿主 App 启动并把输出送进 Surface；Husk 运行资产本身不带
+  （`HuskWD-0.1.7-qcom`），由宿主 App 启动并把输出送进 Surface；Husk 运行资产本身不带
   X server，也不带桌面合成器。
 - 呈现链路已定为 Wayland(WD)：合成器在 guest 内，Android 侧只做 dmabuf 上屏。高通端已真机
   跑通（§5.2b）；天玑侧只换 GPU profile，尚未开始。X11 只作过渡，其宿主 DRI3 限制不再阻塞终态。

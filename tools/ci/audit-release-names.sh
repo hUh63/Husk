@@ -136,11 +136,14 @@ while IFS="$(printf '\t')" read -r tag name first_line second_line h3_count dupl
     IFS=$old_ifs
     has_bundle=0
     has_sums=0
+    has_loader=0
     for asset in "$@"; do
         [ -n "$asset" ] || continue
         case "$asset" in
             husk-arm64.tar.gz) has_bundle=1 ;;
             SHA256SUMS) has_sums=1 ;;
+            husk-loader-*.tar.gz) has_loader=1 ;;
+            husk-*-source.tar.gz) ;;
             husk-rootfs-*.tar.gz|husk-*.apk) ;;
             *)
                 echo "noncanonical release asset: $tag/$asset" >&2
@@ -148,8 +151,17 @@ while IFS="$(printf '\t')" read -r tag name first_line second_line h3_count dupl
                 ;;
         esac
     done
-    if [ "$has_bundle" -ne 1 ] || [ "$has_sums" -ne 1 ]; then
-        echo "release assets missing husk-arm64.tar.gz or SHA256SUMS: $tag" >&2
+    # Two release shapes are legal:
+    #   1. full: husk-arm64.tar.gz + SHA256SUMS
+    #   2. loader-only: husk-loader-<ver>-<arch>.tar.gz + SHA256SUMS
+    # A loader-only release exists when the change touches only the guest loader;
+    # shipping the full runtime bundle in that case would just republish bytes.
+    if [ "$has_sums" -ne 1 ]; then
+        echo "release assets missing SHA256SUMS: $tag" >&2
+        fail=1
+    fi
+    if [ "$has_bundle" -ne 1 ] && [ "$has_loader" -ne 1 ]; then
+        echo "release assets need either husk-arm64.tar.gz or husk-loader-*.tar.gz: $tag" >&2
         fail=1
     fi
 done < "$tmp/releases.tsv"

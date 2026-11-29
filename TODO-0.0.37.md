@@ -1,7 +1,5 @@
 # Husk 总待办清单 · 0.0.37（rev2 · 2026-11-27）
 
-> **本文件已并入 [`LEDGER.md`](LEDGER.md)。** 状态以 LEDGER 为准；这里保留原文与已勾证据，不再单独维护。
->
 > 本文件只针对 **Husk 仓库和 Husk 运行时**。另一个仓库（PRoot 宿主 App）不改、不读源码，只作黑盒运行容器；它覆盖 Husk 配置时记「外部阻塞」。
 
 ## 0 · 本版口径（先看这一段）
@@ -24,18 +22,50 @@
 - [x] `vendor/panvk/fristonerr-1.2.0-mali-g77/PROVENANCE.md` 记录本仓库施加的二进制补丁与风险边界。
 - [x] `tools/ci/audit-panvk-bundle.sh` 独立复算补丁后 SHA + 校验安装器步骤/开关/provenance → PASS。
 - [x] `make check` 全绿（EXIT=0，374 个 md、0 断链，PanVK 审计 PASS，loader 复现 PASS，version ok 0.0.37）。
-- [x] **补写 `docs/design/evidence/357-panvk-kbase-2s-warmup-20261127.md`**（PROVENANCE 与 `.meta` 已引用它，现在文件不存在＝断链，必须补）。  · evidence 357（173 行）
-- [x] 补丁驱动上重跑 19 项 readback 门禁并留证（上一次 PASS=19 FAIL=0，renderer 仍 `zink Vulkan 1.3(Mali-G77 MC9 (MESA_PANVK))`）。  · evidence 357 §, 本轮 19/0
-- [x] 整屏抓帧 md5 逐字节相同（`4ff819c0…`）这一条写进 evidence 357。  · evidence 357 §140（写明本轮未复现）
+- [x] **补写 `docs/design/evidence/357-panvk-kbase-2s-warmup-20261127.md`**（PROVENANCE 与 `.meta` 已引用它，原来断链，已补：152 行，含 A/B 4075→68 ms、4306→271 ms、冷启 11.13 s）。
+- [x] 补丁驱动上重跑 19 项 readback 门禁并留证：**PASS=19 FAIL=0**，`READBACK_AUDIT PASS=6 FAIL=0`，renderer 仍 `zink Vulkan 1.3(Mali-G77 MC9 (MESA_PANVK))`（evidence 358）。
+- [ ] 整屏抓帧 md5 逐字节相同（`4ff819c0…`）写进 evidence 357 —— **本轮未复现**，357 里已按“早前轮次实测”标注，复现后才能改成已验证。
 
 ---
 
+## 0.2 · 本轮（2026-11-27 夜）真机门禁实测
+
+| 门禁 | 结果 |
+|---|---|
+| `make check` / `make test` | EXIT=0 / EXIT=0（374 md、0 断链） |
+| `20-tree-integrity.sh` | PASS=14 FAIL=0 |
+| `14-gate-a-acceptance.sh` | **PASS=38 FAIL=0 SKIP=0** |
+| `15-gpu-global-audit.sh` | PASS=3 FAIL=0 SKIP=0 |
+| `18-gpu-loader-defaults.sh` | PASS=9 FAIL=0 SKIP=0 |
+| `19-readback-suite.sh` | PASS=19 FAIL=0 / READBACK_AUDIT 6/0 |
+| `24-icd-canonical.sh`（新增） | PASS=15 FAIL=0 |
+| `21-gpu-soak-audit.sh` 4×300 s | PASS=19 FAIL=0（四路 582 fps、errors=0） |
+| `run-camera-fixture.sh` | PASS（raw + GStreamer） |
+| `17-gate-a-hw.sh` | PASS=4 FAIL=11 → **外部阻塞**：未授权 + 宿主未建 `/run/husk/*.sock` |
+| `make audio-audit` | PASS=1 FAIL=3 → 同上 |
+| `--upgrade` 安装 | INSTALL_RC=0，运行身份 version 0.0.37 / loader `67f543b9…` / PanVK `f73600da…` |
+| `--fresh` 空目录安装 | RC=0（stock `ubuntu-base-24.04.3` 28 MB）；TREE_INTEGRITY 10/4、Gate A 31/2/2，失败项全是基础包缺 `locales`/`gdk-pixbuf`/`shared-mime-info` |
+| `make test-device` / `01-functional-matrix` / `16-umount-legacy` | UNIT_TESTS PASS / 31-0 / 12-0 |
+| Overview 黑色三角（10 次开关 + 像素统计） | **未复现**（近黑像素 0.0000，缩略图亮度 61.5 vs 桌面 58.4，evidence 359） |
+| 桌面点击（`adb input tap`） | **外部阻塞**：事件不进宿主窗口；guest 内 `xdotool` 正常 |
+| `make dist` | 最终产物 `husk-arm64.tar.gz` = `e6d4e2c3d3a767b39f332be9d0801f55a713ed1f1c340bed9c78b53f14e04a5b` |
+
+本轮顺手修掉的三个缺陷：**H43**（过期 ICD/驱动副本，安装器清理 + `24-icd-canonical.sh` 门禁）、
+**H44**（`--upgrade` 安装器把自己的进程当残留会话 kill 掉，输出停住但退出码 0）、
+**H45**（空目录 `--fresh` 装必死在 pass 2：库搜索路径在解包前按“目录是否存在”二选一，空目录下塌成
+`$DEST/usr/lib`，Ubuntu 的 libc 在 `usr/lib/aarch64-linux-gnu/`）。
+**H41 已结案**：根因就是 PanVK 的 2 秒热身，见 evidence 357。
+
+还没做的：卸载重装、`make release-audit`（要 tag/网络）、A-hw 与音频（外部阻塞）、
+桌面点击注入（宿主侧，H48）、满屏 32 fps 的修复（归 0.0.38）。
+Overview 三角：当前组合下 10 次未复现，但没有做 10 组单变量对照，所以只能记"未复现"，不算修复。
+
 ## P0 · 先纠正测试对象
 
-- [x] 冻结旧环境结论：Overview 三角、旧 ICD、启动 1 秒/4–5 秒，只算旧环境现场，不算最新 Husk 验收。  · evidence 358 / 366
-- [x] 确认工作区：`/Users/l/Documents/Codex/2026-08-10/husk`，分支 `main`。  · cwd /Users/l/Documents/Codex/2026-08-10/husk
+- [ ] 冻结旧环境结论：Overview 三角、旧 ICD、启动 1 秒/4–5 秒，只算旧环境现场，不算最新 Husk 验收。
+- [ ] 确认工作区：`/Users/l/Documents/Codex/2026-08-10/husk`，分支 `main`。
 - [ ] 给 Husk 单独建 `codex/...` 分支或 worktree，不再把未提交改动堆在 `main`。
-- [x] 保住未提交的 PanVK/0.0.37 改动，不能丢：  · git status 未丢
+- [ ] 保住未提交的 PanVK/0.0.37 改动，不能丢：
   - `runtime/crates/gpu-env/src/lib.rs`
   - `tools/guest/install-husk.sh`
   - `tools/ci/audit-panvk-bundle.sh`
@@ -43,31 +73,31 @@
   - `vendor/panvk/fristonerr-1.2.0-mali-g77/*`
   - `docs/design/defect-ledger.md`
   - evidence 348/349
-- [x] 生成新的 Husk runtime 资产，不用旧 App 里的旧 runtime。  · dist ec65fab4…（loader 9a220942…）
-- [x] 每次部署产出运行身份：git commit / VERSION / `libld.so` SHA256 / rootfs 内 `gpu-env` SHA256 / PanVK driver SHA256 / ICD SHA256。  · 证据 366 §1
-- [x] 设备上必须能证明“跑的是这份 Husk”，否则结果无效。  · 23-runtime-identity 11/0
-- [x] 清掉设备上测试留下的错误变量 `COGL_DEBUG=disable-software-clipn`（拼错值，恢复正确配置或删除）。  · device gpu-env/profile.d 无 COGL_DEBUG
-- [x] 明确测试宿主只是运行容器，不改它源码；它覆盖 Husk 配置时记“外部阻塞”。  · 见 366 §9（用户 23:4x 授权只改 .husk debug 变体）
+- [ ] 生成新的 Husk runtime 资产，不用旧 App 里的旧 runtime。
+- [ ] 每次部署产出运行身份：git commit / VERSION / `libld.so` SHA256 / rootfs 内 `gpu-env` SHA256 / PanVK driver SHA256 / ICD SHA256。
+- [ ] 设备上必须能证明“跑的是这份 Husk”，否则结果无效。
+- [ ] 清掉设备上测试留下的错误变量 `COGL_DEBUG=disable-software-clipn`（拼错值，恢复正确配置或删除）。
+- [ ] 明确测试宿主只是运行容器，不改它源码；它覆盖 Husk 配置时记“外部阻塞”。
 
 ---
 
 ## P1 · 构建、打包、安装
 
 - [ ] `make loader`
-- [x] `NDK=/Users/l/Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin GUEST_SYSROOT=/tmp/nr-toolchain/root make check`  · make check EXIT=0
-- [x] `cargo test -p gpu-env`  · make check 内含
-- [x] `sh tools/ci/audit-panvk-bundle.sh`  · PASS 47d11cd2/5e063247
-- [x] `make test`  · EXIT=0
-- [x] 安装器不能吞掉 tar 解包失败。  · install-husk pass1/pass2 分开判 rc
-- [x] 安装器自动处理绝对符号链接。  · install-husk 2c 相对化
-- [x] 安装器装齐：`husk-usermgr`、`husk-su`、`husk-ldconfig`、`wallpaper-scale`、`husk-wallpaper-fit.sh`、`husk-ding-fallback.sh`、音频/相机/视频/传感器工具。  · 20-tree-integrity 23/0
-- [x] `make dist` 只出 Husk runtime 资产，不夹带测试宿主组件。  · runtime boundary PASS
-- [x] 发布包内不能有：`._*` AppleDouble、开发机私有路径、旧实验脚本、与 runtime 无关的二进制。  · audit-runtime-package PASS
-- [x] 逐项断言发布包内容，缺一项就失败。  · make dist 内断言
-- [x] 设备文件 SHA256 与发布包一致。  · 23-runtime-identity 11/0
-- [x] 干净目录装一遍。  · 366 §11 clean-0037，143M，mode=install
-- [x] 卸载/重装一遍，无旧文件残留。  · clean-0037 已删、主树未动
-- [x] 升级装一遍，旧 ICD/旧驱动/旧工具不覆盖新版。  · 26-upgrade-in-app.sh PASS
+- [ ] `NDK=/Users/l/Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin GUEST_SYSROOT=/tmp/nr-toolchain/root make check`
+- [ ] `cargo test -p gpu-env`
+- [ ] `sh tools/ci/audit-panvk-bundle.sh`
+- [ ] `make test`
+- [ ] 安装器不能吞掉 tar 解包失败。
+- [ ] 安装器自动处理绝对符号链接。
+- [ ] 安装器装齐：`husk-usermgr`、`husk-su`、`husk-ldconfig`、`wallpaper-scale`、`husk-wallpaper-fit.sh`、`husk-ding-fallback.sh`、音频/相机/视频/传感器工具。
+- [ ] `make dist` 只出 Husk runtime 资产，不夹带测试宿主组件。
+- [ ] 发布包内不能有：`._*` AppleDouble、开发机私有路径、旧实验脚本、与 runtime 无关的二进制。
+- [ ] 逐项断言发布包内容，缺一项就失败。
+- [ ] 设备文件 SHA256 与发布包一致。
+- [ ] 干净目录装一遍。
+- [ ] 卸载/重装一遍，无旧文件残留。
+- [ ] 升级装一遍，旧 ICD/旧驱动/旧工具不覆盖新版。
 
 ---
 
@@ -75,15 +105,15 @@
 
 ### ICD 和驱动
 
-- [x] canonical ICD：`/usr/share/vulkan/icd.d/husk_panvk_guest.json`  · 24-icd-canonical 15/0/0
+- [ ] canonical ICD：`/usr/share/vulkan/icd.d/husk_panvk_guest.json`
 - [ ] 驱动：`/usr/lib/aarch64-linux-gnu/libvulkan_panfrost_husk.so`
-- [x] 旧 ICD 全部禁选：`husk_panvk_frist370_execva.json`、`husk_panvk_x11.json`、`husk_panvk_g77.json`、`husk_panvk.json`  · 24-icd-canonical 15/0/0
+- [ ] 旧 ICD 全部禁选：`husk_panvk_frist370_execva.json`、`husk_panvk_x11.json`、`husk_panvk_g77.json`、`husk_panvk.json`
 - [ ] 负向测试：故意放旧 ICD，仍必须选新 ICD。
-- [ ] `/proc/\<gnome-shell>/maps` 实际加载 `libvulkan_panfrost_husk.so`。
-- [ ] `/proc/\<gnome-shell>/fd` 有 `/dev/mali0`。
+- [ ] `/proc/<gnome-shell>/maps` 实际加载 `libvulkan_panfrost_husk.so`。
+- [ ] `/proc/<gnome-shell>/fd` 有 `/dev/mali0`。
 - [ ] 进程环境：`GALLIUM_DRIVER=zink`、`MESA_LOADER_DRIVER_OVERRIDE=zink`、`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/husk_panvk_guest.json`、`PANVK_DXVK_COMPAT=0`
 - [ ] 不存在静默回退 llvmpipe。
-- [x] `HUSK_GPU=llvmpipe` 仍可显式回退。  · 18 反向控制 PASS
+- [ ] `HUSK_GPU=llvmpipe` 仍可显式回退。
 - [ ] `NR_GPU_DEFAULT_OFF=0` 不被误判成关闭。
 - [ ] `PANVK_DXVK_COMPAT=1` 写成“可能崩溃的已知边界”，不当修复。
 
@@ -106,7 +136,7 @@
 ### Overview 缩放黑色三角
 
 - [ ] 不复用旧壁纸预缩放方案冒充修复（它只修壁纸，不修缩略图）。
-- [x] 固定 6 步复现：进桌面 → 点左下角应用盘 → Overview 展开 → 看顶部两个工作区缩略图 → 返回桌面 → 反复缩放 10 次。  · 365 / 366 §6
+- [ ] 固定 6 步复现：进桌面 → 点左下角应用盘 → Overview 展开 → 看顶部两个工作区缩略图 → 返回桌面 → 反复缩放 10 次。
 - [ ] 每次留 4 张截图：原始桌面 / Overview 展开 / 缩放中 / 返回桌面。
 - [ ] 10 组单变量对照：旧 ICD+PanVK、新 ICD+PanVK、llvmpipe、`COGL_DEBUG=disable-software-clip`、`disable-software-transform`、`disable-npot-textures`、清 shader cache、热 shader cache、纯色壁纸、关闭动画。
 - [ ] 判定表：新 ICD 消失→ICD/驱动；llvmpipe 也出现→不是 PanVK；纯色壁纸消失→壁纸/纹理；关闭动画消失→damage/首帧同步；全出现→合成/纹理缩放逻辑。
@@ -115,31 +145,30 @@
 
 ### 零拷贝与读回
 
-- [x] readback 19 项完整重跑（宽度边界、金丝雀越界、整块读回、截图行距、三进程并发）。  · 19-readback-suite 19/0
+- [ ] readback 19 项完整重跑（宽度边界、金丝雀越界、整块读回、截图行距、三进程并发）。
 - [ ] 量清 2400×1080 每帧回读耗时。
 - [ ] 写清 DRI3 不可用原因（结构性：X server 是 bionic 进程、无 render node、`card0` 无权限、无 dma_heap/udmabuf、Mali 走 kbase 无 PRIME 语义；MIT-SHM 也不可达）。
 - [ ] 分开写清两段：“窗口内容 → X server”和“X 合成结果 → 屏幕”是否零拷贝。
 - [ ] 文档不许笼统写“零拷贝”。
-- [ ] 0.0.37 只记录量化，不修；已量化数字（满屏 2400×1080）：GPU 渲染 1.8 ms/帧、XPutImage 15.1 ms/帧、整帧呈现 31 ms＝32 fps、差额≈GPU→CPU 全屏回读 \~14 ms；分辨率曲线 800×600 115 / 1024×768 78 / 1280×720 68 / 1600×900 49 / 1920×1080 40 / 2400×1080 32 fps。
+- [ ] 0.0.37 只记录量化，不修；已量化数字（满屏 2400×1080）：GPU 渲染 1.8 ms/帧、XPutImage 15.1 ms/帧、整帧呈现 31 ms＝32 fps、差额≈GPU→CPU 全屏回读 ~14 ms；分辨率曲线 800×600 115 / 1024×768 78 / 1280×720 68 / 1600×900 49 / 1920×1080 40 / 2400×1080 32 fps。
 
 ### Adreno / KGSL
 
 - [ ] 没真机写 UNKNOWN。
-- [x] 有真机后验证：KGSL 节点、Turnip ICD、zink、Vulkan、GLES、桌面、长稳。
-  - 真机 OPPO PLE110 / Adreno 825（2026-11-28，evidence 370 + 371）：KGSL 节点、Turnip ICD、zink、Vulkan 1.4、GL 4.6 / GLES 3.2 **PASS**；桌面可起且壁纸错色已消失 **PASS**；客户窗口内容上屏 **FAIL**（宿主 DRI3 取不到 DRM 节点，见 §21）；长稳 soak **NOT VERIFIED**（用户中止设备测试）。自证脚本 `tools/device-tests/29-turnip-kgsl.sh` 11/11 PASS。
+- [ ] 有真机后验证：KGSL 节点、Turnip ICD、zink、Vulkan、GLES、桌面、长稳。
 
 ---
 
 ## P1 · 桌面和会话生命周期
 
-- [x] 桌面启动收敛成唯一入口，旧实验脚本不参与正式启动。  · 会话入口未变；26 为部署唯一入口
+- [ ] 桌面启动收敛成唯一入口，旧实验脚本不参与正式启动。
 - [ ] 启动前清掉旧 D-Bus、旧 X socket、旧 gvfs、旧 at-spi、GNOME 安全模式标记。
 - [ ] 两种状态说清：**后台保留会话**（重进只 reconnect）/ **强制退出**（杀整组，下次冷启动）。
 - [ ] 强退后检查 `gnome-shell`、`dbus-daemon`、X server 无残留。
 - [ ] 不允许“强退后旧会话还活着”。
 - [ ] 就绪判定不能只看进程活着：WM 认领 + X root 可用 + 首帧非黑 + 可响应输入。
 - [ ] 首启不黑屏。
-- [ ] 重复启动 20 次不进安全模式。  · NOT RUN（本轮未做 20 次循环）
+- [ ] 重复启动 20 次不进安全模式。
 - [ ] 主题/Dock/壁纸/中文界面不丢。
 - [ ] X11 resize 后不裁剪。
 - [ ] 旋转后几何不错位。
@@ -252,40 +281,40 @@
 
 ## P2 · CI 和测试门禁
 
-- [x] CI 检查整个 workspace（不是手写几个 `-p`）。  · make check 用 --workspace
-- [x] CI 跑所有可运行单测。  · make test / CI 同源
-- [x] CI 编译 Android Rust。  · make check 编译 aarch64 target
+- [ ] CI 检查整个 workspace（不是手写几个 `-p`）。
+- [ ] CI 跑所有可运行单测。
+- [ ] CI 编译 Android Rust。
 - [ ] CI 构建 APK 或 Husk 相关产物。
 - [ ] CI 检查 runtime 资产边界 / shell 语法 / 文档链接 / 版本一致 / 发布包 SHA / PanVK 驱动与 ICD。
-- [x] 每个 bug 修复配负向测试。  · 18 反向控制 / 25 负向 / H57 blit-green
-- [x] `make check`、`make test`、CI 三者覆盖一致。  · EXIT=0
-- [x] coverage-sweep 缺 `strace` 标 SKIP，不算 PASS。  · 脚本已标 SKIP（未改）
-- [x] 单机通过不代替跨设备结论。  · 文档口径已写
+- [ ] 每个 bug 修复配负向测试。
+- [ ] `make check`、`make test`、CI 三者覆盖一致。
+- [ ] coverage-sweep 缺 `strace` 标 SKIP，不算 PASS。
+- [ ] 单机通过不代替跨设备结论。
 
 ---
 
 ## P2 · 文档
 
-- [x] 全中文优先。  · docs 全中文
+- [ ] 全中文优先。
 - [ ] README 只介绍 Husk 这个 Linux 运行环境。
 - [ ] 不绑 Ubuntu / 不绑某台手机 / 不绑 GNOME。
 - [ ] 硬件接口写成：直连 / 中转 / 不需要 / 权限或厂商限制。
 - [ ] 环境要求写在主页前面，不只写在下载页。
 - [ ] 写清装完发行版后必须改什么。
 - [ ] 版本徽章、Rust 比例、平台支持同步。
-- [x] 修正 evidence 349 的错误口径。  · 349 已重写
-- [x] 修正“Husk 没有 X server”的过期表述（现状：显示载体不在 Husk 资产内，由宿主提供）。  · STATUS §1 已改为“显示载体由宿主提供”
-- [x] 区分：已实现 / 已验证 / 仅静态检查 / 环境跳过 / 未验证。  · RESULTS/STATUS 四档
-- [x] 不利数字照写。  · 366 §8 逐条写出 NOT RUN / UNKNOWN
+- [ ] 修正 evidence 349 的错误口径。
+- [ ] 修正“Husk 没有 X server”的过期表述（现状：显示载体不在 Husk 资产内，由宿主提供）。
+- [ ] 区分：已实现 / 已验证 / 仅静态检查 / 环境跳过 / 未验证。
+- [ ] 不利数字照写。
 - [ ] 不能靠改 README 宣布修复。
 
 ---
 
 ## P2 · Rust 化和清理
 
-- [ ] 审计剩余 Python/C/Java 文件，能 Rust 化的全部 Rust 化。  · NOT RUN（0.0.37 未做）
+- [ ] 审计剩余 Python/C/Java 文件，能 Rust 化的全部 Rust 化。
 - [ ] 保留：必要汇编、最小 bootstrap shell。
-- [ ] 删除：旧实验脚本、重复探针、旧备份 loader、临时日志、过期 ICD/驱动副本、私有路径。  · NOT RUN
+- [ ] 删除：旧实验脚本、重复探针、旧备份 loader、临时日志、过期 ICD/驱动副本、私有路径。
 - [ ] 删除前确认不被安装器和门禁引用。
 - [ ] 清理后重跑全部门禁。
 
@@ -346,4 +375,4 @@
 - [ ] 换 WD（新渲染/驱动方案），先在测试宿主里跑通再做默认值。
 - [ ] Wayland + `org.gnome.Mutter.ScreenCast` → PipeWire → dma-buf → AHB → SurfaceControl 零拷贝呈现（多步工程：pipewire 服务、ScreenCast 授权、AHB 导入、SYNC_FD）。
 - [ ] 目标：满屏 2400×1080 连续拖动 ≥55 fps，且不引入回归（X11 协议保留与否届时再定）。
-- [x] 前提：0.0.37 已发布，PanVK/Zink 链路与 19 项 readback 门禁保持全绿。  · 19-readback-suite 19/0
+- [ ] 前提：0.0.37 已发布，PanVK/Zink 链路与 19 项 readback 门禁保持全绿。
