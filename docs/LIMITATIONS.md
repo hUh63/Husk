@@ -54,7 +54,7 @@ namespace、VM 或独立威胁模型。
 
 未完成或未验证：
 
-- Adreno 客户窗口内容上屏（宿主 X server 没有 DRM 渲染节点，DRI3 不可用）；
+- Adreno 经 **X11** 上屏（宿主 X server 没有 DRM 渲染节点，DRI3 不可用）；WD 链路已绕过这一跳，不再阻塞，见 STATUS §5.2b；
 - Adreno 长稳 soak；
 - 依赖 geometry shader 的 DXVK 程序；
 - GLES 3.2 的真实应用覆盖；
@@ -86,7 +86,7 @@ GPU 表面 -> CPU 回读 -> X server / SHM 拷贝 -> 应用侧 AHB -> 屏幕
 
 | 设备类 | 状态 | 说明 |
 |---|---|---|
-| GPU | 直连 | Mali：`/dev/mali0` + PanVK；Adreno：`/dev/kgsl-3d0` + 源码构建 Turnip。Adreno 的 GL 链已通，桌面窗口上屏未通（宿主 DRI3） |
+| GPU | 直连 | Mali：`/dev/mali0` + PanVK；Adreno：`/dev/kgsl-3d0` + 源码构建 Turnip。Adreno 的 GL 链已通；桌面经 WD 上屏已通（X11 的 DRI3 仍不通，X11 只作过渡） |
 | 相机 | 中转 | 标准 V4L2 facade，后端 Camera2；不支持 DMABUF/controls |
 | 音频 | 中转 | PulseAudio → Rust relay → AAudio；无 `/dev/snd` |
 | 视频解码 | 中转 | VA-API → MediaCodec；标准 VA-API 路径目前只有 720p Constrained Baseline 实测通过，1080p 与 High profile 会停摆（`367-video-va-ab-20261128`），不能宣称播放器可用 |
@@ -141,7 +141,7 @@ open+close x 20,000 Husk 980.9 ms    PRoot 5,676.3 ms
 - 16 KiB / 64 KiB 页真机；
 - 其他 Android 版本；
 - 其他厂商 SELinux/seccomp；
-- Adreno 客户窗口合成、Adreno 长稳、其他 Adreno 型号；
+- Adreno 长稳、其他 Adreno 型号（窗口合成已由 WD 解决）；
 - 其他 glibc 版本；
 - 多设备升级与迁移。
 

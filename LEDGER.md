@@ -401,7 +401,7 @@
 | Android 触摸不进宿主窗口 | ⛔ H48 | evidence 359 §2/§5 |
 | 宿主重写 `/etc/profile.d/doro-gpu.sh`、钉死 ICD | ⛔ H50 | evidence 361 §8 |
 | 16K / 64K 页内核真机 | ❓ | 无设备 |
-| Adreno / KGSL 真机 | 🟡 驱动侧已通（窗口合成仍阻塞在宿主 DRI3） | evidence **370**：通路全部实测；仅「加速 + 画面正确」未达成——三种后端各坏一半，且 zink 上两症状叠加，说明坏在 guest GPU→X server 共用那一跳，不在后端光栅层 |
+| Adreno / KGSL 真机 | ✅ 驱动侧 + 上屏全通（上屏走 WD，X11 的 DRI3 不再是终态） | evidence **370**：通路全部实测；仅「加速 + 画面正确」未达成——三种后端各坏一半，且 zink 上两症状叠加，说明坏在 guest GPU→X server 共用那一跳，不在后端光栅层 |
 | GitHub Actions 实跑 | ❓ | 缺 `workflow` 权限 |
 | 宿主 X server 拿不到 DRM 渲染节点 → DRI3 不可用 → 客户窗口无法合成 | ⛔ 宿主侧（非驱动欠账） | evidence **371** §4：app 进程 fd 只有 `/dev/kgsl-3d0`（无 `/dev/dri/*`）；guest `/dev/dri/renderD128` 是 shim 假节点且 `adreno_ioctl()` 只答 `DRM_IOCTL_VERSION`；`MESA-EGL: DRI3 error: Could not get DRI3 device`（`platform_x11_dri3.c:517`，语义为「扩展在、`x11_dri3_open` 失败」）。解决方向两条：A 走 WD/Wayland（合成器在 guest 内）；B 补 KGSL 版 DRM 翻译 **且** 宿主能提供 DRM 节点 |
 
@@ -419,6 +419,7 @@
 | 归属 | 内容 |
 |---|---|
 | GPU 驱动侧 | 源码构建 Turnip（`vendor/turnip/`、evidence 371）、按芯片补丁入口 `CHIP_PATCHES`、**H67**（A825 GMEM 路径 → `TU_DEBUG=sysmem`，evidence 376） |
+| 上屏状态（结论口径） | 高通端 WD 桌面已真机跑通：2362×1080 完整上屏、动效在 GPU 上；**用户 2026-11-29 验收：动效流畅、应用秒开**。天玑侧 WD 未开始 |
 | 结论口径 | H63（X11 → WD 迁移）在本仓库只记状态，细节指向 HuskWD |
 
 

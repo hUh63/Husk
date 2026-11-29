@@ -11,6 +11,16 @@
 
 ### 变更
 
+- 2026-11-29：**高通端上屏口径订正——从「驱动通、上屏不通」改为「上屏也通」**。上屏走 WD
+  （合成器留在 guest 内，输出直接进 Android Surface 的 dmabuf），X11 的宿主 DRI3 阻塞不再是终态问题。
+  实现与缺陷记账在 HuskWD 仓库（`HuskWD-0.1.6-qcom`），本仓库保留 GPU 驱动侧。
+  用户真机验收结论：**动效流畅、应用秒开**（用户结论，非本仓库仪表测量）。
+- 2026-11-29：`docs/STATUS.md` 新增 §5.2b（WD 上屏链、参考机、验收与未验项），删掉 GPU 行里
+  「客户窗口内容上屏 FAIL」的过期口径；`docs/LIMITATIONS.md`、`README.md` 把「Adreno 窗口上屏未通
+  （DRI3）」限定为 **X11 路径**并注明 WD 已绕过；README 参考环境改为两条 GPU 链各自的参考机；
+  `ROADMAP.md` 增补高通/天玑两条线的呈现进度。
+- 2026-11-29：`runtime/crates/gpu-env/src/lib.rs` 两处单测格式不合 `cargo fmt`，`make lint`
+  一直是红的；按 rustfmt 修正，`make lint` 恢复 PASS（`make version-check` 仍 0.0.38）。
 - 2026-11-29：**H67 高通 Adreno 825 的 GMEM 路径**。横屏 2362×1080 下最左约 65px 出现整屏高的半透明脏柱+ 圆角黑块单元格，把 dock 整列挡住；竖屏不出现。`TU_DEBUG=noubwc` 无变化，**`TU_DEBUG=sysmem`（绕开 GMEM）后完全消失、撤掉即复现**。825 的 gmem/sysmem 参数上游与 `whitebelyash/mesa-tu8` 均未实机验证（其注释：no a825 device to test），lfdevs 兼容表把 825 标为实验性；我们的 Turnip 与其 noble 27.0.0-devel 包 md5 相同。处置：`etc/husk/gpu-env.extra` 加 `!TU_DEBUG=sysmem`，**仅对 Adreno 825 生效、禁止全局下发**（其它 Adreno 失去 GMEM 会掉帧；天玑 PanVK 不认此变量）。长期按 `mesa-tu8` 补 `disable_gmem` 后重编 Turnip。证据 `docs/design/evidence/376-wd-a825-gmem-sysmem-20261129.md`
 - 2026-11-28：活动运行路径、Makefile、App、设备测试、探针和基准工具统一为
   `com.linuxhub.myth.husk`；`audit-runtime-package.sh` 只接受这一包名（evidence 368）。
@@ -23,7 +33,7 @@
 - **WD（Wayland 直连）呈现链独立成仓库 HuskWD（GPL-3.0）**：协议/daemon/生产者库、mutter 46.2
   后端补丁（52 文件 +10311/−26，干净树零 reject，`ninja` 275/275，`mutter --help` 出现 `--anland`）、
   EGL/dma-buf 真机探针（PASS 15/0）全部搬去那边。**本仓库是运行时，不再携带 WD 源码**，只消费其产物
-  （`libhusk_wd.so`、Anland 版 mutter、`/run/husk/display.sock` 约定）。运行时上屏仍未验证。
+  （`libhusk_wd.so`、Anland 版 mutter、`/run/husk/display.sock` 约定）。**上屏状态**：高通端已于 2026-11-29 真机跑通（用户验收：动效流畅、应用秒开）；天玑侧未开始。
 
 ### 延期账（2026-11-28 登记）
 

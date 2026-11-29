@@ -18,7 +18,7 @@ Husk 的目标不是给某个 Linux 应用单独开洞，而是把 Android 宿�
 | 能力 | 分类 | guest 接口 | Android 后端 | 当前状态 |
 |---|---|---|---|---|
 | GPU（MediaTek） | 直连 | `/dev/mali0` + Vulkan/EGL | PanVK + Zink（kbase） | Mali-G77 已真机验证 |
-| GPU（Qualcomm） | 直连 | `/dev/kgsl-3d0` + Vulkan/EGL | Turnip + Zink（KGSL） | Adreno 825 驱动链已真机验证（GL 4.6 / GLES 3.2、607–997 FPS）；客户窗口上屏被宿主 DRI3 阻塞 |
+| GPU（Qualcomm） | 直连 | `/dev/kgsl-3d0` + Vulkan/EGL | Turnip + Zink（KGSL） | Adreno 825 驱动链已真机验证（GL 4.6 / GLES 3.2、607–997 FPS）；**客户窗口上屏已通**（走 WD，绕开宿主 DRI3；用户 2026-11-29 验收：动效流畅、应用秒开） |
 | 相机 | 中转 | V4L2 `/dev/videoN` facade | Camera2 NDK / `AImageReader` | 2026-11-27 复验：A-hw 14/0，前后摄各 3 帧 1280×720 NV12；fixture 的 V4L2/GStreamer 两档通过；crop/selection 与 monotonic PTS 已验；DMABUF、通用 controls、非整帧裁剪未支持 |
 | 音频输出 | 中转 | PulseAudio | Rust relay → AAudio | 真实 PCM 输出已验证 |
 | 音频采集 | 中转 | PulseAudio source | Rust relay → AAudio | 196,608 PCM bytes、peak=285 已验证 |
@@ -99,7 +99,7 @@ glxgears 607 / 997 / 940 FPS
 边界：
 
 - 原生 freedreno（不经 Zink）在 a7xx/KGSL 上仍有块状错色，默认固定 `zink`。
-- **客户窗口内容上屏不通**：窗口 `Viewable` 但 X 根图里没有像素，`DRI3 error: Could not get DRI3 device`；
+- **X11 路径的客户窗口内容上屏不通**：窗口 `Viewable` 但 X 根图里没有像素，`DRI3 error: Could not get DRI3 device`；该阻塞已由 WD 链路绕开（合成器在 guest 内，输出直送 Surface 的 dmabuf）；
   宿主 app 进程只有 `/dev/kgsl-3d0`，guest 的 `/dev/dri/renderD128` 是 shim 假节点且只实现
   `DRM_IOCTL_VERSION`。这是宿主侧缺口，记 LEDGER §21。
 - 两条驱动链（`vendor/panvk/` 与 `vendor/turnip/`）互不覆盖，安装器按节点二选一。
@@ -160,6 +160,6 @@ PRoot 树的 socket 算进 Husk。证据见 evidence 312。
 
 - “所有硬件都是直连”；
 - “整条显示链零拷贝”；
-- “Adreno 桌面已经能用”（驱动链通了，客户窗口上屏还卡在宿主 DRI3）；
+- ~~“Adreno 桌面已经能用”~~ ——2026-11-29 起这条口径成立：驱动链通 + 上屏通（WD），用户真机验收动效流畅、应用秒开；X11 过渡路径的 DRI3 阻塞仍未解决；
 - “GNOME 桌面由 Husk 独立启动”；
 - “Husk 是恶意代码安全沙箱”。

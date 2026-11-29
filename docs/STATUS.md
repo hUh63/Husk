@@ -1,6 +1,6 @@
 # 当前状态
 
-最后核验：2026-11-28（CST）
+最后核验：2026-11-29（CST）
 参考设备（两条 GPU 链各自的参考机）：
 
 - MediaTek：RMX3357 / MT6893 / Mali-G77 MC9 / Android 13 / kernel 4.19.191 / arm64 / 4 KiB 页
@@ -72,7 +72,7 @@ A-hw 的 11 条失败全部落在“没有人授权 + 宿主没有 socket”两�
 
 | 设备类 | 分类 | guest 接口 | 当前实测 |
 |---|---|---|---|
-| GPU | 直连 | Mali：`/dev/mali0` + PanVK；Adreno：`/dev/kgsl-3d0` + Turnip（源码构建） | Mali-G77 MC9 枚举、compute、离屏 graphics、EGL/GL 全过。Adreno 825：`zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))`、GL 4.6 / GLES 3.2、glxgears 607–997 FPS、壁纸块状错色消失（evidence 371）；**客户窗口内容上屏 FAIL**，宿主 X server 取不到 DRM 渲染节点（DRI3），见 §5.2 |
+| GPU | 直连 | Mali：`/dev/mali0` + PanVK；Adreno：`/dev/kgsl-3d0` + Turnip（源码构建） | Mali-G77 MC9 枚举、compute、离屏 graphics、EGL/GL 全过。Adreno 825：`zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))`、GL 4.6 / GLES 3.2、glxgears 607–997 FPS、壁纸块状错色消失（evidence 371）；**客户窗口上屏已通**（WD 链路：合成器在 guest 内，直接画进 Android 侧 dmabuf，无回读，见 §5.2b）。X11 路径仍受宿主 DRI3 限制，但 X11 不是终态，只作过渡 |
 | 相机 | 中转 | V4L2 `/dev/videoN` facade | 2026-11-27 复验：A-hw 14/0；前后摄各 3 帧 1280×720 NV12；V4L2/GStreamer fixture 两档通过；crop/selection 与 monotonic PTS 已验；DMABUF、通用 controls、非整帧裁剪未支持 |
 | 音频 | 中转 | PulseAudio → Rust relay → AAudio | 输出与采集真实 PCM；采集探针 196,608 bytes、`peak=285` |
 | 视频解码 | 中转 | VA-API → bridge → MediaCodec | 标准 VA-API 路径（gst-vaapi/`vaapih264dec`）720p 全片 PASS，1080p 与 High profile 在 12–25 帧后停摆 **FAIL**（evidence `367-video-va-ab-20261128`） |
@@ -149,6 +149,21 @@ device test  tools/device-tests/29-turnip-kgsl.sh：PASS=11 FAIL=0
 - 窗口内容进入宿主 X server 仍是回读 + SHM 拷贝；DRI3 在当前应用权限布局下不可达。
 - Adreno 的原生 freedreno（不经 Zink）仍会出块状错色，所以高通链固定 `GALLIUM_DRIVER=zink`；
   原生路径只作回退，不作为默认。
+
+### 5.2b 上屏（WD / Wayland，取代 X11）
+
+X11 路径上 Adreno 卡在宿主 DRI3（合成器在宿主侧，拿不到 DRM 渲染节点）。终态改为 **WD**：
+合成器留在 guest 内（mutter + 自研 WD 后端），把每帧直接画进 Android 侧 Surface 的 dmabuf，
+SurfaceFlinger 合成上屏，中间没有回读、没有 SHM 拷贝。
+
+| 项 | 结果 |
+|---|---|
+| 协议与后端 | 在 **HuskWD** 仓库（GPL-3.0），发布名 `HuskWD-<ver>-qcom`；本仓库只留 GPU 驱动侧 |
+| 参考机 | OPPO PLE110 / SM8735 / Adreno 825 / Android 16 / 2362×1080 横屏 |
+| 驱动链 | 源码构建 Turnip（evidence 371）+ zink；A825 按芯片补丁 `TU_DEBUG=sysmem`（evidence 376） |
+| 上屏 | 2362×1080 桌面完整上屏，dock/顶栏正常，动效运行在 GPU 上，不回落软件渲染 |
+| 验收 | **用户 2026-11-29 真机验收：动效流畅、应用秒开**（用户结论，非本仓库仪表测量） |
+| 未验 | Adreno 长稳 soak、其他 Adreno 型号、天玑侧 WD（PanVK 链） |
 
 ## 6. 与 PRoot 的现场对比
 

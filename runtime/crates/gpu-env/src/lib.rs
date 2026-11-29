@@ -559,7 +559,10 @@ mod tests {
 
     fn adreno_root(name: &str) -> std::path::PathBuf {
         let root = test_dir(name);
-        write(&root.join("usr/share/glvnd/egl_vendor.d/50_mesa.json"), b"{}");
+        write(
+            &root.join("usr/share/glvnd/egl_vendor.d/50_mesa.json"),
+            b"{}",
+        );
         write(
             &root.join(FREEDRENO_SOURCE_ICDS[0]),
             b"{\"ICD\":{\"api_version\":\"1.4.352\",\"library_path\":\"/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so\"}}",
@@ -607,12 +610,14 @@ mod tests {
         write(&root.join(GPU_MODEL_FILE), b"Adreno (TM) 830\n");
 
         let env = build(&root, false, true, false);
-        assert!(!env.iter().any(|v| v.starts_with("TU_DEBUG=")), "env={env:?}");
+        assert!(
+            !env.iter().any(|v| v.starts_with("TU_DEBUG=")),
+            "env={env:?}"
+        );
 
         let guest = std::fs::read_to_string(root.join("etc/husk/gpu-env")).unwrap();
         assert!(!guest.contains("TU_DEBUG"), "guest={guest}");
 
         std::fs::remove_dir_all(&root).unwrap();
     }
-
 }

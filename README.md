@@ -80,7 +80,7 @@ guest 绝对路径转换成应用私有目录里的真实路径，然后调用�
 PRoot 每次经过路径相关的 syscall 都要停下来改写；Husk 只在装载时改写一次 GOT。路径和 syscall
 越密集，这个差别越明显；大块顺序 I/O 主要由存储和内核决定，差距会消失。
 
-参考环境是 Ubuntu 24.04、glibc 2.39、arm64 Android 13 和 Mali-G77。具体机型、内核、页大小
+参考环境是 Ubuntu 24.04、glibc 2.39。两条 GPU 链各有参考机：天玑 Mali-G77 MC9 / Android 13，高通 Adreno 825 / Android 16。具体机型、内核、页大小
 与证据入口写在 [`docs/STATUS.md`](docs/STATUS.md) 和 [`docs/RESULTS.md`](docs/RESULTS.md)；
 这些是实测条件，不是产品绑定。
 
@@ -217,13 +217,13 @@ evidence 为准。
 
 | 设备类 | 分类 | guest 接口 | 当前验收 |
 |---|---|---|---|
-| GPU | **直连** | Mali：`/dev/mali0` + PanVK；Adreno：`/dev/kgsl-3d0` + Turnip | Mali-G77：枚举、compute、离屏 graphics、EGL/GL、2400×1080 读回、4×300 s 并发长稳全过。Adreno 825：Turnip 源码构建，`zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))`、GL 4.6 / GLES 3.2、glxgears 607–997 FPS、壁纸块状错色消失；**客户窗口内容上屏未通**，卡在宿主 X server 取不到 DRM 渲染节点（DRI3）——外部阻塞，见 LEDGER §21 |
+| GPU | **直连** | Mali：`/dev/mali0` + PanVK；Adreno：`/dev/kgsl-3d0` + Turnip | Mali-G77：枚举、compute、离屏 graphics、EGL/GL、2400×1080 读回、4×300 s 并发长稳全过。Adreno 825：Turnip 源码构建，`zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))`、GL 4.6 / GLES 3.2、glxgears 607–997 FPS、壁纸块状错色消失；**客户窗口上屏已通**（WD 链路，零回读；X11 的 DRI3 限制不再阻塞终态，见 LEDGER §22）。高通端用户 2026-11-29 真机验收：动效流畅、应用秒开 |
 | 相机 | **中转** | V4L2 `/dev/videoN` facade | Camera2 前后摄、V4L2/GStreamer fixture、read/readv/mmap/拍照/录像数据链通过；桌面预览帧率过低，未达可用 |
 | 音频 | **中转** | PulseAudio → Rust relay → AAudio | 输出和采集得到真实 PCM；`/dev/snd` 在应用域不能直开 |
 | 视频解码 | **中转** | VA-API → bridge → MediaCodec | 720p Constrained Baseline 通过；1080p 和 High profile 在 12–25 帧后停摆，桌面播放器当前不可用 |
 | 传感器 | **中转** | IIO sysfs 影子树 ← Android NDK sensor | 加速度、磁力、陀螺仪、环境光、距离五类可读，三套 IIO 视图一致 |
 | 定位 | **中转（仅 last-known）** | gpsd JSON over Unix socket | `VERSION` / `DEVICES` / `WATCH` / `POLL` / `TPV` 已通，实测 `mode=3`；持续定位和 GNSS 原始测量未实现 |
-| 显示 | **应用侧中转** | `AHardwareBuffer` → dma-buf → `SurfaceControl` | 应用侧接管段为零拷贝；窗口内容进入 X server 仍存在回读与 SHM 拷贝 |
+| 显示 | **应用侧中转** | `AHardwareBuffer` → dma-buf → `SurfaceControl` | 应用侧接管段为零拷贝；WD 链路（HuskWD）把合成器输出直接送进 Surface 的 dmabuf，全程无回读；只有 X11 过渡路径还有回读与 SHM 拷贝 |
 | USB / 蓝牙 | **权限或厂商限制** | 候选标准接口 | 当前未完成全链路验收 |
 | NFC / 指纹 | **不需要** | — | 没有可复用的标准 Linux 设备语义 |
 
