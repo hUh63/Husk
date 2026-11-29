@@ -64,15 +64,15 @@ APK 内 `assets/husk/arm64-v8a/`：
 
 通用要求（这是我们验证过的形态，不是唯一可能）：
 
-| 项 | 要求 | 参考环境（我们实测的那台） |
+| 项 | 要求 | 参考环境（两台实测机） |
 |---|---|---|
 | 架构 | arm64 | arm64 |
-| 系统 | Android（实际只验证了 13；更低版本未验证，`8+` 是推断） | Android 13（SDK 33） |
-| 页大小 | 4 KiB | 4 KiB（16/64 KiB 只在 QEMU 上验证过） |
-| 内核 | 能跑 `untrusted_app` 的 SELinux 策略 | 4.19.191 |
+| 系统 | Android（实际验证到 13 与 16；更低版本未验证，`8+` 是推断） | Android 13（天玑）／Android 16（高通） |
+| 页大小 | 4 KiB | 4 KiB（两台都是；16/64 KiB 只在 QEMU 上验证过） |
+| 内核 | 能跑 `untrusted_app` 的 SELinux 策略 | 4.19.191（天玑）／6.6.118（高通） |
 | 权限 | 普通应用即可，无 root、无 Shizuku、未解 Bootloader | 同左 |
 | 目录 | 能执行、可写：应用私有目录（`run-as … files/…`） | `files/linux/…` |
-| 空间 | 发行版树 ×2（解包 + 缓存） | ~2.5 GB |
+| 空间 | 发行版树 ×2（解包 + 缓存） | 2.5 GB 起；带完整桌面树实测约 5 GB |
 | 构建 | NDK（构建 loader）、cargo、python3 | NDK 29、stable |
 
 设备型号、SoC、内核版本这些只作为**参考**写在这里和 `docs/STATUS.md` 里；运行时不绑定某个

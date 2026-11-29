@@ -3,8 +3,9 @@
 同一份 rootfs 上，什么能用、什么不能用。「可用」指在目标机上真的执行过并得到预期结果，
 不是「包已经装了」。
 
-参考环境（实测条件，不是要求）：arm64 Android 13、kernel 4.19.191、4 KiB 页，以
-`untrusted_app` 运行，无 root。具体机型与 SoC 见 `docs/STATUS.md`。
+参考环境（实测条件，不是要求）：arm64、4 KiB 页、以 `untrusted_app` 运行、无 root。
+两条 GPU 链各一台真机：天玑 RMX3357 / MT6893 / Mali-G77 MC9 / Android 13 / kernel 4.19.191，
+高通 OPPO PLE110 / SM8735 / Adreno 825 / Android 16 / kernel 6.6.118。见 `docs/STATUS.md`。
 
 最终树现状（2026-11-27）：`TREE_INTEGRITY PASS=23 FAIL=0`、Gate A `PASS=34 FAIL=0 SKIP=1`、
 A-hw `PASS=14 FAIL=0`、GPU 默认值 `PASS=9 FAIL=0`。离线树没有 apt index，因此 apt 解析项

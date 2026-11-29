@@ -2,8 +2,12 @@
 
 本文件记录当前版本明确做不到、尚未验证或需要宿主配合的部分。没有写在本文不等于已经支持。
 
-参考环境是 arm64 Android 13、kernel 4.19.191、4 KiB 页、Mali-G77 MC9，以 `untrusted_app`
-运行。机型只是实测条件，不是运行时的产品绑定。
+参考环境是两台真机，两条 GPU 链各一台，都以 `untrusted_app` 运行：
+
+- 天玑：RMX3357 / MT6893 / Mali-G77 MC9 / Android 13 / kernel 4.19.191 / 4 KiB 页
+- 高通：OPPO PLE110 / SM8735 / Adreno 825 / Android 16 / kernel 6.6.118 / 4 KiB 页，桌面走 WD 已真机验收
+
+机型只是实测条件，不是运行时的产品绑定。
 
 ## 1. 运行环境的三条硬要求
 

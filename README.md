@@ -209,7 +209,7 @@ evidence 为准。
 | 用户与组管理 | 可用 | `husk-usermgr` / `husk-su` 替代不可用的发行版工具 |
 | 中文 locale | 可用 | 默认 `zh_CN.UTF-8`，显式英文设置不会被覆盖 |
 | GPU 默认值 | 可用 | loader 从 `/etc/husk/gpu-env` 注入 ICD、Zink 和 GLES 配置；按芯片补丁走 `CHIP_PATCHES`（H67：Adreno 825 → `TU_DEBUG=sysmem`） |
-| 桌面会话 | 高通可用 | GNOME 46 + mutter 以 WD 后端跑在高通参考机上（2362×1080），合成器在 guest、输出直送 Surface 的 dmabuf；用户真机验收：动效流畅、应用秒开。天玑侧 WD 未开始（`HuskWD-<ver>-mtk`） |
+| 桌面会话 | 高通可用 | GNOME 46 + mutter 以 WD 后端跑在高通参考机上（2362×1080），合成器在 guest、输出直送 Surface 的 dmabuf；真机验收：动效流畅、应用秒开。天玑侧 WD 未开始（`HuskWD-<ver>-mtk`） |
 | 桌面呈现上屏 | 高通可用 | WD 链路零回读；X11 过渡路径仍受宿主 DRI3 限制（可查看[已知限制](#已知限制)） |
 | GPU 直连 | 可用 | 两条独立链，互不覆盖：高通 Adreno（KGSL）经 `/dev/kgsl-3d0` 走源码构建 Turnip + Zink；天玑 Mali（kbase）经 `/dev/mali0` 走 PanVK + Zink |
 
