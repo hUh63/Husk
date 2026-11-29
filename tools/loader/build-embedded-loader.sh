@@ -17,7 +17,7 @@ set -e
 cd "$(dirname "$0")"
 ROOT=$(cd ../.. && pwd)
 NDK=${NDK:?set NDK to your NDK toolchain bin dir, e.g. $ANDROID_HOME/ndk/<ver>/toolchains/llvm/prebuilt/<host>/bin}
-# Accept both the prebuilt host directory and its bin/ child. `make apk` needs
+# Accept both the prebuilt host directory and its bin/ child. `make loader` and `make dist` need
 # the host directory for the target-prefixed C compiler, while this script and
 # `make loader` need bin/clang; normalizing here keeps one NDK value valid for
 # every entry point.

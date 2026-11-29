@@ -49,10 +49,21 @@ check_literal() {
 }
 
 check_literal Makefile 'PKG        ?= com.linuxhub.myth.husk' 'Makefile PKG default'
-check_literal app/app/build.gradle.kts '    namespace = "com.linuxhub.myth.husk"' 'Android namespace'
-check_literal app/app/build.gradle.kts 'val huskApplicationId = providers.gradleProperty("huskApplicationId").orElse("com.linuxhub.myth.husk")' 'Android applicationId default'
 check_literal runtime/crates/nr-tools/src/provision.rs '    let mut app = "com.linuxhub.myth.husk".to_string();' 'nr-tools provision default'
 check_literal tools/bench/bench.env 'PKG=${PKG:-com.linuxhub.myth.husk}' 'benchmark package default'
+
+# Husk 是运行时，不是 APK：2026-11-29 起仓库里不再有 Gradle 壳。
+# 一旦有人把 app/ 壳加回来，就会编出同包名的 APK，装机时能把正式应用顶掉
+# （2026-11-29 真实发生过：versionCode 38 的壳装上去盖了 201 的正式包）。
+if [ -e app/app/build.gradle.kts ]; then
+    echo "runtime package audit: husk 仓库里又出现了 Gradle 壳 app/app/build.gradle.kts" >&2
+    echo "  husk 只发行运行时包，APK 由 Linuxhub 应用仓库负责" >&2
+    fail=1
+fi
+if git ls-files | grep -qE '^app/(app/)?build\.gradle\.kts$'; then
+    echo "runtime package audit: 版本控制里仍有 Gradle 壳" >&2
+    fail=1
+fi
 
 if [ "$fail" -ne 0 ]; then
     echo "runtime package audit: FAIL" >&2
