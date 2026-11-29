@@ -35,7 +35,7 @@ namespace、VM 或独立威胁模型。
 
 - 终端、编译、包管理、GPU compute/离屏渲染可独立验收；
 - GNOME/X11 桌面需要宿主 App 提供 X server、输入注入和 Surface 呈现（X11 是过渡形态，
-  呈现链正在换成 Wayland(WD)：合成器进 guest，Android 侧只做 dmabuf 上屏，见 LEDGER §22）；
+  呈现链改走 Wayland(WD)：合成器进 guest，Android 侧只做 dmabuf 上屏，细节见 HuskWD 仓库）；
 - 不能用其他 App、PRoot 旧树或手工复制的 X socket 作为 Husk 独立桌面证据；
 - 独立桌面启动状态为 **UNVERIFIED**。
 
