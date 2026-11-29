@@ -26,18 +26,21 @@ Husk 通过动态链接入口和 GOT 改写实现路径语义。以下代码不�
 因此 Husk 适合运行普通、可信的 Linux 用户态，不适合隔离恶意代码。需要强隔离时，应另建
 namespace、VM 或独立威胁模型。
 
-## 3. X11 / 桌面是宿主能力
+## 3. X11 是宿主能力；桌面合成器由 HuskWD 提供
 
-当前发行资产不包含 `Xorg`、`Xvfb` 或应用内 X server。最终树里只有 X11 客户端兼容组件
-`Xwayland`，这不能代替 X server。
+桌面**不再是**「缺合成器」的问题：合成器（GNOME 46 + mutter 的 WD 后端）已经作为独立仓库
+**HuskWD** 发布（`HuskWD-0.1.6-qcom`），由宿主 App 启动、把每帧送进 Android Surface 的 dmabuf。
+
+Husk 运行资产本身不含 `Xorg`、`Xvfb` 或应用内 X server，最终树里只有 X11 客户端兼容组件
+`Xwayland`，这不能代替 X server；X11 只是过渡形态。
 
 因此：
 
 - 终端、编译、包管理、GPU compute/离屏渲染可独立验收；
-- GNOME/X11 桌面需要宿主 App 提供 X server、输入注入和 Surface 呈现（X11 是过渡形态，
-  呈现链改走 Wayland(WD)：合成器进 guest，Android 侧只做 dmabuf 上屏，细节见 HuskWD 仓库）；
+- GNOME/X11 桌面需要宿主 App 提供 X server、输入注入和 Surface 呈现；这条路受宿主 DRI3 限制，
+  只是过渡形态。正式形态是 WD：合成器进 guest，Android 侧只做 dmabuf 上屏，细节见 HuskWD 仓库；
 - 不能用其他 App、PRoot 旧树或手工复制的 X socket 作为 Husk 独立桌面证据；
-- 独立桌面启动状态为 **UNVERIFIED**。
+- 桌面启动状态：高通端 WD 已真机跑通（STATUS §5.2b）；天玑端未开始；X11 形态仍为 **UNVERIFIED**。
 
 证据：[312](design/evidence/312-x11-host-boundary-20261127.md)。
 

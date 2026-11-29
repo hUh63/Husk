@@ -95,7 +95,9 @@ Gate A 的 SKIP 是离线树没有 apt package index。没有把它算成 PASS�
 | Adreno Zink/EGL/GL 默认渲染器 | `zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))`，GL 4.6 / GLES 3.2，`direct rendering: Yes` | 371 |
 | Adreno glxgears（328×366，vblank off） | 607 / 997 / 940 FPS | 371 |
 | Adreno 壁纸块状错色 | 消失（370 的洋红竖列不再复现），GNOME 不再 139 | 371 |
-| Adreno 客户窗口内容上屏 | **FAIL**：窗口 `Viewable` 但 X 根图无其像素；`DRI3 error: Could not get DRI3 device`；宿主无 DRM 渲染节点 | 371 §4 |
+| Adreno 客户窗口内容上屏（**WD 链路**） | **通过**：GNOME 46 桌面临 2362×1080 完整上屏，dock/顶栏正常，动效运行在 GPU 上；用户 2026-11-29 真机验收「动效流畅、应用秒开」 | 376 + HuskWD `0.1.6-qcom` |
+| Adreno 客户窗口内容上屏（**X11 过渡路径**） | FAIL（保留作历史结论，不再是终态）：窗口 `Viewable` 但 X 根图无其像素；`DRI3 error: Could not get DRI3 device`；宿主无 DRM 渲染节点 | 371 §4 |
+| Adreno 825 GMEM 路径 | 横屏最左 ~65px 脏柱挡住 dock；`TU_DEBUG=sysmem` 后完全消失，撤掉即复现 → 已进 `CHIP_PATCHES`，仅 825 生效 | 376 |
 | Adreno 长稳 soak | **NOT VERIFIED**：用户中止设备测试，无 ≥300 s 样本 | 371 §5 |
 
 ## 5. 硬件
@@ -119,16 +121,20 @@ Gate A 的 SKIP 是离线树没有 apt package index。没有把它算成 PASS�
 ## 6. 宿主显示边界
 
 Husk 运行资产不包含 X server。最终树没有 `Xorg` / `Xvfb`，也没有自建 X11 socket；独立启动
-GNOME/X11 桌面为 **UNVERIFIED**。不得把其他 App 或旧 PRoot 树的 X socket 作为 Husk 结果。
+GNOME/**X11** 桌面为 **UNVERIFIED**，且受宿主 DRI3 限制。
+
+正式形态是 **WD**：合成器（GNOME 46 + mutter 的 WD 后端）随 HuskWD 仓库发布
+（`HuskWD-0.1.6-qcom`），由宿主 App 启动，输出直接进 Surface 的 dmabuf。高通参考机已真机跑通
+（§4）；天玑侧未开始。不得把其他 App 或旧 PRoot 树的 X socket 作为 Husk 结果。
 
 详情：[evidence 312](design/evidence/312-x11-host-boundary-20261127.md)。
 
 ## 7. UNKNOWN
 
 - 16 KiB / 64 KiB 真机运行；
-- Adreno/KGSL 真机；
+- 天玑侧的 WD 桌面（只发 qcom 版，mtk 版未开始）；
 - 其他 Android 版本、厂商 seccomp/SELinux；
 - 相机 DMABUF、通用 V4L2 controls、非整帧裁剪、真实 Camera2 的 GStreamer PTS、跨进程假 fd；
 - 持续定位、后台定位、GNSS 原始测量；USB、蓝牙完整链路；
-- 窗口内容到 X server 的零拷贝；
+- 窗口内容到 X server 的零拷贝（WD 链路已绕过这一跳）；
 - 超过 300 秒的负载型稳定性和更多 GUI 应用。

@@ -208,8 +208,10 @@ evidence 为准。
 | apt / dpkg | 可用 | 安装、配置、包记录和 libc 升级后的恢复链已实测 |
 | 用户与组管理 | 可用 | `husk-usermgr` / `husk-su` 替代不可用的发行版工具 |
 | 中文 locale | 可用 | 默认 `zh_CN.UTF-8`，显式英文设置不会被覆盖 |
-| GPU 默认值 | 可用 | loader 从 `/etc/husk/gpu-env` 注入 ICD、Zink 和 GLES 配置 |
-| GPU 直连 | 可用 | 两条独立链：Mali（kbase）经 `/dev/mali0` 走 PanVK + Zink；Adreno（KGSL）经 `/dev/kgsl-3d0` 走源码构建的 Turnip + Zink |
+| GPU 默认值 | 可用 | loader 从 `/etc/husk/gpu-env` 注入 ICD、Zink 和 GLES 配置；按芯片补丁走 `CHIP_PATCHES`（H67：Adreno 825 → `TU_DEBUG=sysmem`） |
+| 桌面会话 | 高通可用 | GNOME 46 + mutter 以 WD 后端跑在高通参考机上（2362×1080），合成器在 guest、输出直送 Surface 的 dmabuf；用户真机验收：动效流畅、应用秒开。天玑侧 WD 未开始（`HuskWD-<ver>-mtk`） |
+| 桌面呈现上屏 | 高通可用 | WD 链路零回读；X11 过渡路径仍受宿主 DRI3 限制（可查看[已知限制](#已知限制)） |
+| GPU 直连 | 可用 | 两条独立链，互不覆盖：高通 Adreno（KGSL）经 `/dev/kgsl-3d0` 走源码构建 Turnip + Zink；天玑 Mali（kbase）经 `/dev/mali0` 走 PanVK + Zink |
 
 ## 硬件接口
 
@@ -217,7 +219,7 @@ evidence 为准。
 
 | 设备类 | 分类 | guest 接口 | 当前验收 |
 |---|---|---|---|
-| GPU | **直连** | Mali：`/dev/mali0` + PanVK；Adreno：`/dev/kgsl-3d0` + Turnip | Mali-G77：枚举、compute、离屏 graphics、EGL/GL、2400×1080 读回、4×300 s 并发长稳全过。Adreno 825：Turnip 源码构建，`zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))`、GL 4.6 / GLES 3.2、glxgears 607–997 FPS、壁纸块状错色消失；**客户窗口上屏已通**（WD 链路，零回读；X11 的 DRI3 限制不再阻塞终态，见 LEDGER §22）。高通端用户 2026-11-29 真机验收：动效流畅、应用秒开 |
+| GPU | **直连** | 高通：`/dev/kgsl-3d0` + 源码构建 Turnip；天玑：`/dev/mali0` + PanVK | 高通 Adreno 825（在发的那条线）：`zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))`、GL 4.6 / GLES 3.2、glxgears 607–997 FPS、壁纸块状错色消失，桌面经 WD 上屏，用户验收动效流畅、应用秒开。天玑 Mali-G77：枚举、compute、离屏 graphics、EGL/GL、2400×1080 读回、4×300 s 并发长稳全过，桌面尚未上 WD |
 | 相机 | **中转** | V4L2 `/dev/videoN` facade | Camera2 前后摄、V4L2/GStreamer fixture、read/readv/mmap/拍照/录像数据链通过；桌面预览帧率过低，未达可用 |
 | 音频 | **中转** | PulseAudio → Rust relay → AAudio | 输出和采集得到真实 PCM；`/dev/snd` 在应用域不能直开 |
 | 视频解码 | **中转** | VA-API → bridge → MediaCodec | 720p Constrained Baseline 通过；1080p 和 High profile 在 12–25 帧后停摆，桌面播放器当前不可用 |
@@ -228,7 +230,7 @@ evidence 为准。
 | NFC / 指纹 | **不需要** | — | 没有可复用的标准 Linux 设备语义 |
 
 **只有 GPU 是直连。** 相机、音频、视频、传感器、定位和显示都是中转，不能宣传成“全部硬件
-直连”，也不能把整条呈现链写成零拷贝。逐项理由和原始错误见
+直连”。零拷贝也要按链路分开说：WD 呈现是零回读，X11 过渡路径有回读与 SHM 拷贝。逐项理由和原始错误见
 [`docs/design/hardware-interface-map.md`](docs/design/hardware-interface-map.md)。
 
 GPU 内部是**两条互不覆盖的驱动链**，不是「一份驱动适配两家」：
@@ -240,6 +242,7 @@ GPU 内部是**两条互不覆盖的驱动链**，不是「一份驱动适配两
 | canonical ICD | `husk_panvk_guest.json` | `husk_turnip_guest.json` |
 | `gpu-env` 家族标记 | `@GPU_FAMILY=mali-kbase` | `@GPU_FAMILY=adreno-kgsl` |
 | GL 前端 | Zink | Zink（原生 freedreno 实测壁纸成块状错色，只作回退） |
+| 桌面/上屏 | 未上 WD（呈现链不用改，只差 GPU profile） | **已跑通**：WD 桌面 2362×1080 完整上屏，动效在 GPU 上（`HuskWD-0.1.6-qcom`） |
 
 安装器按宿主实际存在的节点判家族，只解压对应那一份驱动、只落那一份 ICD，另一条链不落地。
 两条链共用同一份 `vk_meta` 源码补丁（H57：blit 单三角形 + 精确 scissor），但驱动二进制各自独立。
@@ -302,9 +305,10 @@ docs/design/evidence/    每个结论对应的设备原始输出
 
 ## 当前状态
 
-仓库已进入 `0.0.38` 开发周期。最近一轮完整设备门禁来自 `0.0.37` 收尾批次，运行身份、GPU、
-桌面崩溃修复、安装器和发行包都已留证；相机预览和标准 VA-API 1080p 仍是 FAIL，已登记到后续
-版本。
+仓库已进入 `0.0.38` 开发周期，**尚未发布**。最近一轮完整设备门禁来自 `0.0.37` 收尾批次，
+运行身份、GPU、桌面崩溃修复、安装器和发行包都已留证；`0.0.38` 周期内又落了两件事：
+**高通端 WD 桌面上屏跑通**（用户验收动效流畅、应用秒开，实现与记账在 HuskWD）和
+**H67 Adreno 825 GMEM 补丁**。相机预览和标准 VA-API 1080p 仍是 FAIL，登记在延期账里。
 
 | 项目 | 结果 | 证据 |
 |---|---|---|
@@ -318,6 +322,7 @@ docs/design/evidence/    每个结论对应的设备原始输出
 | 相机桌面预览 | **FAIL**：能出画面，但逐帧刷新、帧率极低 | 现场反馈，待量化 |
 | 标准 VA-API 视频 | **FAIL**：720p 通过；1080p / High profile 12–25 帧后停摆 | `367-video-va-ab-20261128` |
 | 运行时发行包审计 | PASS | `367-dist-0.0.37-20261128` |
+| 高通 WD 桌面上屏（Adreno 825，2362×1080） | 通过：桌面完整上屏、动效在 GPU 上；用户验收「动效流畅、应用秒开」 | `376-wd-a825-gmem-sysmem-20261129` + HuskWD `0.1.6-qcom` |
 
 未在设备上复跑的项目继续写 UNVERIFIED；编译成功、驱动加载、element 注册都不会被当成功能
 通过。完整结果见 [`docs/RESULTS.md`](docs/RESULTS.md)。
@@ -326,16 +331,21 @@ docs/design/evidence/    每个结论对应的设备原始输出
 
 - **不是安全沙箱。** 静态 ELF、raw syscall 和不经过 loader 的进程不受路径替换控制；不要把
   Husk 用来隔离恶意代码。
-- **窗口呈现不是全链路零拷贝。** 应用侧 `AHardwareBuffer → SurfaceControl` 是零拷贝；窗口
-  内容进入 X server 仍会回读和拷贝，DRI3 在应用域没有可用 render node。
+- **零拷贝要按链路分开说，不能一概而论。** WD 链路（推荐路径）是零回读：合成器在 guest 内
+  直接画进 Android 侧 dmabuf，SurfaceFlinger 合成上屏。X11 过渡路径不是零拷贝：应用侧
+  `AHardwareBuffer → SurfaceControl` 为零拷贝，但窗口内容进入 X server 要回读与拷贝，
+  且 DRI3 在应用域没有可用 render node。
 - **相机预览不可用。** 数据链能出帧，但桌面刷新率过低，已列为 0.0.38 后续项。
 - **标准 VA-API 1080p 不可用。** 720p 通过，1080p / High profile 会停摆；相关插件和工具也还
   没有全部进入发行包。
-- **Adreno 桌面还不能用。** 驱动链（KGSL → Turnip → Zink）已在 Adreno 825 真机跑通，
-  GL 4.6 / GLES 3.2、glxgears 607–997 FPS；但客户窗口内容上屏不通——宿主 X server 拿不到
-  DRM 渲染节点，DRI3 报 `Could not get DRI3 device`，mutter 无法把窗口合成进场景。
+- **Adreno 桌面只有 WD 这条路能上屏。** 驱动链（KGSL → Turnip → Zink）在 Adreno 825 真机跑通，
+  GL 4.6 / GLES 3.2、glxgears 607–997 FPS；桌面本身走 WD（合成器在 guest 内、输出直送 Surface
+  的 dmabuf）已跑起来，用户验收动效流畅、应用秒开。**X11 那条路仍不通**：宿主 X server 拿不到
+  DRM 渲染节点，DRI3 报 `Could not get DRI3 device`，mutter 无法把窗口合成进场景——X11 只作过渡。
 - **平台覆盖有限。** 16/64 KiB 页真机、其他 Android 版本和厂商 SELinux/seccomp 策略仍未验证。
-- **桌面依赖应用侧集成。** Husk 发行资产不包含 X server 或桌面合成器。
+- **桌面依赖应用侧集成。** 合成器（GNOME 46 + mutter 的 WD 后端）已经作为独立仓库 **HuskWD**
+  发布（`HuskWD-0.1.6-qcom`），由宿主 App 启动；Husk 运行资产本身不含 X server。
+- **天玑侧桌面还没开始。** 只发高通版（`-qcom`），天玑版（`-mtk`）未开始，呈现链不变、只差 GPU profile。
 
 更完整的不工作项和原因见 [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md)。
 

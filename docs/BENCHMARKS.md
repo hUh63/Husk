@@ -104,8 +104,9 @@ tools/bench/compare.py docs/design/evidence/bench-*-il.log
 
 第 5、6 维来自宿主 App 提供的 X server，不属于当前 Husk 运行资产；看这些数字时必须先读下面的边界：
 
-- **能有数字，是因为运行器外面有了一个 X server**：历史上的 Husk 图形结果使用
-  LinuxHub 2.0 提供的 X server；当前 Husk 发行资产不含 X server，独立桌面启动为 UNVERIFIED。
+- **能有数字，是因为运行器外面有了一个 X server**：本章的图形数字都是 **X11 时代**用
+  LinuxHub 2.0 提供的 X server 测的，呈现走回读 + SHM 拷贝。正式形态已改为 WD（合成器在 guest、
+  输出直送 Surface 的 dmabuf，零回读，HuskWD `0.1.6-qcom`），X11 数字不能代表 WD 的呈现开销。
   proot 列里凡是“不可比/未测”的格子，是真的没有同条件对象，不是没去测。
 - **帧率那一行对 Husk 不利，照实记录**：640×480 只有 `glClear` + swap，瓶颈是呈现路径上的
   SHM 拷贝（DRI3 未通），zink 还多一层 Vulkan 翻译，所以 CPU（llvmpipe）反而更快。

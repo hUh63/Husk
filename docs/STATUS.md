@@ -63,7 +63,8 @@ A-hw 的 11 条失败全部落在“没有人授权 + 宿主没有 socket”两�
 | apt / dpkg | 已验证 | dpkg 记录完整；离线树没有 apt index，在线安装需先 `apt-get update` |
 | 用户与组管理 | 已验证 | `husk-usermgr` / `husk-su` 替代不可用的发行版工具 |
 | 中文默认值 | 已验证 | 未显式设置 locale 时默认 `zh_CN.UTF-8`；显式英文值保留 |
-| GPU 默认值 | 已验证 | loader 从 `/etc/husk/gpu-env` 注入 ICD、Zink 和 GLES 设置 |
+| GPU 默认值 | 已验证 | loader 从 `/etc/husk/gpu-env` 注入 ICD、Zink 和 GLES 设置；按芯片补丁走 `CHIP_PATCHES` |
+| 桌面会话（WD） | 高通已验证 | GNOME 46 + mutter 以 WD 后端在 Adreno 825 上跑桌面，2362×1080 完整上屏；天玑未开始，见 §5.2b |
 
 ## 4. 硬件接口
 
@@ -193,20 +194,22 @@ ls: files/rootfs-full/usr/lib/xorg/Xorg: No such file or directory
 因此：
 
 - Linux 用户态、设备桥和 GPU 默认值可以独立验收。
-- 独立启动桌面属于宿主 App 集成，当前为 UNVERIFIED。
-- 呈现链路正在从 X11 换到 Wayland(WD)：mutter 以 `--headless` + surfaceless 起合成器已在
-  evidence 97/101 跑通，缺的是上屏一跳；高通与天玑最终都走这条路，X11 只作过渡；实现与缺陷记账在 HuskWD 仓库（LEDGER §22 只记口径）。
+- 桌面由应用侧集成：合成器（GNOME 46 + mutter 的 WD 后端）**已作为独立仓库 HuskWD 发布**
+  （`HuskWD-0.1.6-qcom`），由宿主 App 启动并把输出送进 Surface；Husk 运行资产本身不带
+  X server，也不带桌面合成器。
+- 呈现链路已定为 Wayland(WD)：合成器在 guest 内，Android 侧只做 dmabuf 上屏。高通端已真机
+  跑通（§5.2b）；天玑侧只换 GPU profile，尚未开始。X11 只作过渡，其宿主 DRI3 限制不再阻塞终态。
 - 不使用其他 App 或旧 PRoot 树的 X socket 冒充 Husk 的结果。
 
 ## 8. UNKNOWN / UNVERIFIED
 
 - 16 KiB / 64 KiB 页真机；当前只有 QEMU 证据。
-- Adreno 客户窗口内容上屏（宿主 DRI3 不可用）、Adreno 长稳 soak、其他 Android 版本、其他厂商
-  seccomp/SELinux 策略。
+- Adreno 经 **X11** 上屏（宿主 DRI3 不可用；WD 路径已绕过，不再是终态问题）、Adreno 长稳 soak、
+  其他 Android 版本、其他厂商 seccomp/SELinux 策略。
 - 持续定位、后台定位、GNSS 原始测量；USB、蓝牙的完整链路。
 - 相机 DMABUF、通用 V4L2 controls、非整帧裁剪、真实 Camera2 的 GStreamer PTS、跨进程假 fd。
-- 窗口内容到 X server 的零拷贝。
-- Wayland(WD) 上屏链路的实现细节、验收与缺陷：见 HuskWD 仓库（本仓库不重复记）。
+- 窗口内容到 X server 的零拷贝（**仅 X11 过渡路径**；WD 链路无回读）。
+- 天玑侧的 WD 桌面（mtk 版未开始）；WD 的实现细节、验收与缺陷见 HuskWD 仓库（本仓库不重复记）。
 - 超过 300 秒的负载型 soak；现有 30 分钟为空载，GPU 有 300 秒四路并发探针。
 
 ## 9. 发布门禁
