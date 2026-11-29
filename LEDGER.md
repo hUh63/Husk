@@ -482,40 +482,6 @@ ABI 与 V2 不兼容）的理由写在 PROVENANCE 里。
 46 没有 `meta_virtual_input_device_native_get_seat_native()`（用 `virtual_native->seat`）、
 `constrain_coordinates()` 46 还是 `float *` 出参。
 
-### 22.8 总账：高通端 WD 桌面到此为止（2026-11-29）
-
-**结论：高通（Adreno 825 + KGSL + Turnip）的 WD 桌面已经完整可用**——进桌面、dock、顶栏、应用窗口、
-鼠标、键盘、直接触摸（点/划/滚动）、设置页都跑通；之前的横屏左边缘脏块是驱动侧 GMEM 问题，已由 `H67` 处置。
-桌面呈现链本身不再有未解缺陷，剩下的都是**新增能力**和**验收项**。
-
-| # | 已完成（本轮） | 证据 |
-|---|---|---|
-| 1 | WD 呈现链替换 X11：mutter 46.2 + HuskWD 后端、`--wd` 起会话、consumer/daemon C 重写 | evidence 373/374；会话日志 `HUSK_WD_PAINT` |
-| 2 | 首帧 + 每帧整帧重绘成立（`full=1`），无残影/无黑帧 | 会话日志 |
-| 3 | 横屏 2362×1080 左边缘整列脏块 → `TU_DEBUG=sysmem` 消除，按芯片补丁固化 | `H67` + evidence 376 |
-| 4 | 鼠标（绝对+相对+多键+滚轮）、键盘（scanCode→key）、直接触摸（上游纯触摸语义） | 真机手测 |
-| 5 | 设置页 1:1 复刻、初始化固化（资产版本、runtime-freeze、input-map） | `ASSET_REVISION …-41-wd-puretouch` |
-| 6 | Tiling Assistant 贴边干扰（拖窗回原位/缩最小/往左顶）定位并禁用 | HuskWD `W24` |
-
-| # | 还剩 | 性质 |
-|---|---|---|
-| 1 | **初始化自检落地验证**（`doro_freeze_desktop` 已写进 App：关 Tiling Assistant + 落 `/tmp/doro-desktop-freeze.log`，待装包确认） | 工程 |
-| 2 | 帧率/延迟、fence、soak（≥300 s）、两条 GPU 链互不影响 | 验收 |
-| 3 | H60–H66（相机预览帧率、VA-API 1080p、VA 资产进 dist 与 assets） | 独立缺陷 |
-| 4 | 天玑（Mali + PanVK）走 WD | 后续 |
-
-**按用户 2026-11-29 判定不做**：点输入框唤 IME、竖屏会话与竖屏 2×、设置页「显卡未知」、
-发布双许可门禁、GNOME 46 触摸拖窗（改走触摸板模式）、持久化。
-**已收口但本轮曾被误列为「未做」**：A825 GMEM 根治 —— 源码构建 Turnip 已固化
-（`vendor/turnip/` + `install-husk.sh` + `audit-turnip-bundle.sh`，evidence **371**，`libvulkan_freedreno_husk.so`
-7 段映射在跑），GMEM 路径问题由 `H67`（`TU_DEBUG=sysmem`，按芯片补丁下发）处置。
-
-### 22.8b 发布命名（2026-11-29 用户决定：按 SoC 后缀，不用分支）
-
-`HuskWD-<ver>-qcom`（高通 / Adreno + KGSL + Turnip / zink，**当前唯一在发**，`0.1.5-qcom`）
-· `HuskWD-<ver>-mtk`（天玑 / Mali + PanVK + kbase，**尚未开始**）。
-两条线共用同一套协议与 daemon，只差 GPU profile 与驱动侧补丁；仓库不切分支。
-
 ### 22.7 两条 SoC 的分工
 
 同一实现，两个 GPU profile：高通 `@GPU_FAMILY=adreno-kgsl`（Turnip + zink）先做；天玑
@@ -644,7 +610,7 @@ ABI 与 V2 不兼容）的理由写在 PROVENANCE 里。
 | H60 | 相机预览能出画面，但**逐帧刷新、帧率极低**，桌面里不可用 | OPEN | 用户现场反馈（2026-11-28）：预览可见但一帧一帧跳… |
 | H61 | 标准 VA-API 视频路径（gst-vaapi → vaapih264dec → b… | OPEN | evidence 367-video-va-ab-2026… |
 | H62 | VA 相关资产只在设备 rootfs 里，**没进 dist tar、也没进 App … | OPEN | 2026-11-28 核对：dist/husk-arm64… |
-| H63 | X11 → WD 迁移（换掉 X11 合成/呈现链路）：**高通端已完成并真机验收**（2026-11-29），天玑端待做 | VERIFIED-Qualcomm | LEDGER §22.8 总账；evidence 373/374/376；高通 WD 桌面可用（dock/顶栏/窗口/鼠标/键盘/直接触摸） |
+| H63 | X11 → WD 迁移（换掉 X11 合成/呈现链路）：高通端已可用，天玑端待做 | IN PROGRESS | evidence 373/374/376；高通 WD 桌面真机可用（dock/顶栏/窗口/鼠标/键盘/直接触摸） |
 
 ## 附 · Adreno 桌面「块状错色 / 窗口不合成」与 Mali 修补差异（2026-11-28 实测）
 
