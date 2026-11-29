@@ -454,7 +454,7 @@ fence fd），外加 4 字节 shm 索引页；`MAX_BUFS=8`；帧头 8 字节 `{t
 
 ### 22.5 vendor 快照
 
-`husk-wd` 仓库 `src/anland/`：上游 `SuperTurtleDev/anland` 分支 `legacy`、commit `c1f3916`、
+`HuskWD` 仓库 `src/anland/`：上游 `SuperTurtleDev/anland` 分支 `legacy`、commit `c1f3916`、
 GPL-3.0，含 `PROVENANCE.md` 与 `SHA256SUMS`（61 个文件）。不用 `main`（协议 V3 剪贴板双向、
 ABI 与 V2 不兼容）的理由写在 PROVENANCE 里。
 
@@ -463,14 +463,14 @@ ABI 与 V2 不兼容）的理由写在 PROVENANCE 里。
 | # | 事项 | 状态 |
 |---|---|---|
 | 1 | vendor 源码快照 + `PROVENANCE` + `SHA256SUMS` | ✅ 已落 |
-| 2 | `husk-wd` 仓库 `tools/ci/audit-anland-bundle.sh` 进那边的 `make check`（协议常量、消息号、SHA-256） | ✅ 在 husk-wd 仓库内实跑 `anland bundle: PASS (61 files, c1f3916f)`；husk 侧不再需要该门禁 |
-| 3 | mutter 46 端口差异清单（逐函数） | ✅ `husk-wd` 仓库 `docs/design/wd-mutter46-port.md`：65 hunk 中 48 直接应用、17 失败（11 文件），失败集中在 HDR/色彩与 Xwayland |
-| 4 | EGL surfaceless + dmabuf import 的 Go/No-Go 自检（真机） | ✅ **PASS 15/0**：evidence **372** —— surfaceless EGL 1.5、`EGL_EXT_image_dma_buf_import(_modifiers)` 都在、`zink Vulkan 1.4(Adreno 825 MESA_TURNIP)`、导入 Turnip 导出的 dma-buf 后 FBO complete、Vulkan 侧回读字节正确（`B=230 G=51 R=102 A=255`）。探针：`husk-wd` 仓库 `tools/probe/wd-egl-dmabuf-probe.c` |
-| 5 | 端口实现（`src/backends/anland/` 只留 display + input） | ✅ **编译 PASS，运行时 NOT VERIFIED**：evidence **373**。补丁 `husk-wd` 仓库 `mutter/mutter-46.2-huskwd.patch`（52 文件 +10311/−26，SHA-256 `423d4caa…`）在干净 46.2 树上 **零 reject** 应用；`meson -Dwd=enabled` + `ninja` **275/275 通过**，`mutter --help` 出现 `--wd` / `--wd-socket`（全用我们自己的名字，不含上游 anland 的命名）。HDR/色彩、剪贴板、音频、相机四模块第一阶段不移植；fence 走同步回退 |
+| 2 | `HuskWD` 仓库 `tools/ci/audit-anland-bundle.sh` 进那边的 `make check`（协议常量、消息号、SHA-256） | ✅ 在 HuskWD 仓库内实跑 `anland bundle: PASS (61 files, c1f3916f)`；husk 侧不再需要该门禁 |
+| 3 | mutter 46 端口差异清单（逐函数） | ✅ `HuskWD` 仓库 `docs/design/wd-mutter46-port.md`：65 hunk 中 48 直接应用、17 失败（11 文件），失败集中在 HDR/色彩与 Xwayland |
+| 4 | EGL surfaceless + dmabuf import 的 Go/No-Go 自检（真机） | ✅ **PASS 15/0**：evidence **372** —— surfaceless EGL 1.5、`EGL_EXT_image_dma_buf_import(_modifiers)` 都在、`zink Vulkan 1.4(Adreno 825 MESA_TURNIP)`、导入 Turnip 导出的 dma-buf 后 FBO complete、Vulkan 侧回读字节正确（`B=230 G=51 R=102 A=255`）。探针：`HuskWD` 仓库 `tools/probe/wd-egl-dmabuf-probe.c` |
+| 5 | 端口实现（`src/backends/anland/` 只留 display + input） | ✅ **编译 PASS，运行时 NOT VERIFIED**：evidence **373**。补丁 `HuskWD` 仓库 `mutter/mutter-46.2-huskwd.patch`（52 文件 +10311/−26，SHA-256 `423d4caa…`）在干净 46.2 树上 **零 reject** 应用；`meson -Dwd=enabled` + `ninja` **275/275 通过**，`mutter --help` 出现 `--wd` / `--wd-socket`（全用我们自己的名字，不含上游 anland 的命名）。HDR/色彩、剪贴板、音频、相机四模块第一阶段不移植；fence 走同步回退 |
 | 6 | 宿主侧 daemon + consumer + 输入路由（同 uid、socket 在 app 私有目录） | ✅ **已跑通并真机验收**（2026-11-29）：App 侧 `app/src/main/cpp/wd/`（consumer/daemon C 重写）+ `wdproto`，socket 在 app 私有目录、同 uid；首帧上屏、窗口内容、鼠标/键盘输入全部在 OPPO PLE110 上验证 |
 | 7 | 验收：首帧上屏 → 窗口内容正确 → 输入 → 帧率/延迟 → fence → soak → 两链互不影响 | 🟡 **桌面可用已验收，性能与长稳未测**：首帧/满帧重绘 ✅（`HUSK_WD_PAINT fb=2362x1080 scale=1.00 full=1`）；窗口内容正确 ✅（dock/顶栏/应用窗口；横屏左边缘脏块由 H67 解决）；鼠标 ✅、键盘 ✅、直接触摸按上游纯触摸 ✅；**帧率/延迟 ⬜、fence ⬜（同步回退）、soak ⬜、两链互不影响 ⬜** |
-| 8 | 社区实现清点，确定借哪份代码 | ✅ `husk-wd` 仓库 `docs/design/wd-prior-art.md`：A/B/C 三类架构；合成器必须在 guest（只有 Anland 能跑 mutter）；上屏照 Piperella（EGL）或 Xtr126（`ASurfaceTransaction_setBuffer`，与我们现有链一致） |
-| 9 | **许可边界**：Husk 是 Apache-2.0，Anland/Piperella/Xtr126/DroidNative/Portal 全是 GPL-3.0 | ✅ **已定（2026-11-28 用户决定：单独标识）**：运行时本体保持 Apache-2.0，WD 组件单独 GPL-3.0 标识；许可全文与义务说明在 `husk-wd` 仓库、口径见 `husk-wd` 仓库 `docs/design/wd-license.md`；发布门禁剩「打包内塞两份许可 + `audit-runtime-package.sh` 断言」 |
+| 8 | 社区实现清点，确定借哪份代码 | ✅ `HuskWD` 仓库 `docs/design/wd-prior-art.md`：A/B/C 三类架构；合成器必须在 guest（只有 Anland 能跑 mutter）；上屏照 Piperella（EGL）或 Xtr126（`ASurfaceTransaction_setBuffer`，与我们现有链一致） |
+| 9 | **许可边界**：Husk 是 Apache-2.0，Anland/Piperella/Xtr126/DroidNative/Portal 全是 GPL-3.0 | ✅ **已定（2026-11-28 用户决定：单独标识）**：运行时本体保持 Apache-2.0，WD 组件单独 GPL-3.0 标识；许可全文与义务说明在 `HuskWD` 仓库、口径见 `HuskWD` 仓库 `docs/design/wd-license.md`；发布门禁剩「打包内塞两份许可 + `audit-runtime-package.sh` 断言」 |
 
 ### 22.6b 端口过程中真踩到的 46↔48 差异（可复算，详见 evidence 373 §3）
 
@@ -490,32 +490,30 @@ ABI 与 V2 不兼容）的理由写在 PROVENANCE 里。
 
 | # | 已完成（本轮） | 证据 |
 |---|---|---|
-| 1 | WD 呈现链替换 X11：mutter 46.2 + husk-wd 后端、`--wd` 起会话、consumer/daemon C 重写 | evidence 373/374；会话日志 `HUSK_WD_PAINT` |
+| 1 | WD 呈现链替换 X11：mutter 46.2 + HuskWD 后端、`--wd` 起会话、consumer/daemon C 重写 | evidence 373/374；会话日志 `HUSK_WD_PAINT` |
 | 2 | 首帧 + 每帧整帧重绘成立（`full=1`），无残影/无黑帧 | 会话日志 |
 | 3 | 横屏 2362×1080 左边缘整列脏块 → `TU_DEBUG=sysmem` 消除，按芯片补丁固化 | `H67` + evidence 376 |
 | 4 | 鼠标（绝对+相对+多键+滚轮）、键盘（scanCode→key）、直接触摸（上游纯触摸语义） | 真机手测 |
 | 5 | 设置页 1:1 复刻、初始化固化（资产版本、runtime-freeze、input-map） | `ASSET_REVISION …-41-wd-puretouch` |
-| 6 | Tiling Assistant 贴边干扰（拖窗回原位/缩最小/往左顶）定位并禁用 | husk-wd `W24` |
+| 6 | Tiling Assistant 贴边干扰（拖窗回原位/缩最小/往左顶）定位并禁用 | HuskWD `W24` |
 
-| # | 还剩（按优先级） | 性质 |
+| # | 还剩 | 性质 |
 |---|---|---|
-| 1 | **初始化把桌面环境一并固化并自检**：Tiling Assistant 禁用、dock/扩展项、mutter-wd 库 sha、芯片补丁、input-map 一次校验 | 工程 |
-| 2 | 双指/三指上滑 → 显示应用：已实现，**未验收** | 能力校验 |
-| 3 | 拖动窗口：GNOME 46 无触摸拖窗；要走触摸板模式（上游同款） | 设计边界 |
-| 4 | 键盘唤出（点输入框弹 IME）：需 guest 侧 text-input 桥 + App IME | 新功能 |
-| 5 | 帧率/延迟、fence、soak（≥300 s）、两条 GPU 链互不影响 | 验收 |
-| 6 | 竖屏会话与竖屏 2× 缩放 | 新功能 |
-| 7 | A825 GMEM 根治：按 `mesa-tu8` 修 gmem 参数后重编 Turnip，去掉 `sysmem` 绕行 | 长期 |
-| 8 | 设置页「显卡：未知」（guest 无 `sys_class_drm` 视图） | 低优先 |
-| 9 | 许可发布门禁：打包内两份许可 + `audit-runtime-package.sh` 断言 | 发布前 |
-| 10 | H60–H66（相机帧率/预览、VA-API 1080p、VA 资产进 dist 与 assets） | 独立缺陷 |
-| 11 | 天玑（Mali + PanVK）同步走 WD | 后续 |
-| 12 | 持久化（会话重启后状态保持）**已判为不需要**，按用户 2026-11-29 决定不再单列 | 关闭 |
+| 1 | **初始化自检落地验证**（`doro_freeze_desktop` 已写进 App：关 Tiling Assistant + 落 `/tmp/doro-desktop-freeze.log`，待装包确认） | 工程 |
+| 2 | 帧率/延迟、fence、soak（≥300 s）、两条 GPU 链互不影响 | 验收 |
+| 3 | H60–H66（相机预览帧率、VA-API 1080p、VA 资产进 dist 与 assets） | 独立缺陷 |
+| 4 | 天玑（Mali + PanVK）走 WD | 后续 |
+
+**按用户 2026-11-29 判定不做**：点输入框唤 IME、竖屏会话与竖屏 2×、设置页「显卡未知」、
+发布双许可门禁、GNOME 46 触摸拖窗（改走触摸板模式）、持久化。
+**已收口但本轮曾被误列为「未做」**：A825 GMEM 根治 —— 源码构建 Turnip 已固化
+（`vendor/turnip/` + `install-husk.sh` + `audit-turnip-bundle.sh`，evidence **371**，`libvulkan_freedreno_husk.so`
+7 段映射在跑），GMEM 路径问题由 `H67`（`TU_DEBUG=sysmem`，按芯片补丁下发）处置。
 
 ### 22.8b 发布命名（2026-11-29 用户决定：按 SoC 后缀，不用分支）
 
-`husk-wd-<ver>-qcom`（高通 / Adreno + KGSL + Turnip / zink，**当前唯一在发**，`0.1.5-qcom`）
-· `husk-wd-<ver>-mtk`（天玑 / Mali + PanVK + kbase，**尚未开始**）。
+`HuskWD-<ver>-qcom`（高通 / Adreno + KGSL + Turnip / zink，**当前唯一在发**，`0.1.5-qcom`）
+· `HuskWD-<ver>-mtk`（天玑 / Mali + PanVK + kbase，**尚未开始**）。
 两条线共用同一套协议与 daemon，只差 GPU profile 与驱动侧补丁；仓库不切分支。
 
 ### 22.7 两条 SoC 的分工

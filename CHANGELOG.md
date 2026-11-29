@@ -20,7 +20,7 @@
   其他运行载体的单次采样。
 - `docs/STATUS.md`、`docs/LIMITATIONS.md`、`docs/RESULTS.md` 与 `CONTRIBUTING.md` 同步统一包名
   和当前能力口径，移除面向读者的宿主差异说明。
-- **WD（Wayland 直连）呈现链独立成仓库 husk-wd（GPL-3.0）**：协议/daemon/生产者库、mutter 46.2
+- **WD（Wayland 直连）呈现链独立成仓库 HuskWD（GPL-3.0）**：协议/daemon/生产者库、mutter 46.2
   后端补丁（52 文件 +10311/−26，干净树零 reject，`ninja` 275/275，`mutter --help` 出现 `--anland`）、
   EGL/dma-buf 真机探针（PASS 15/0）全部搬去那边。**本仓库是运行时，不再携带 WD 源码**，只消费其产物
   （`libhusk_wd.so`、Anland 版 mutter、`/run/husk/display.sock` 约定）。运行时上屏仍未验证。
