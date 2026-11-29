@@ -178,7 +178,9 @@ ls: files/rootfs-full/usr/lib/xorg/Xorg: No such file or directory
 因此：
 
 - Linux 用户态、设备桥和 GPU 默认值可以独立验收。
-- 独立启动 GNOME/X11 桌面属于宿主 App 集成，当前为 UNVERIFIED。
+- 独立启动桌面属于宿主 App 集成，当前为 UNVERIFIED。
+- 呈现链路正在从 X11 换到 Wayland(WD)：mutter 以 `--headless` + surfaceless 起合成器已在
+  evidence 97/101 跑通，缺的是上屏一跳；高通与天玑最终都走这条路，X11 只作过渡（LEDGER §22）。
 - 不使用其他 App 或旧 PRoot 树的 X socket 冒充 Husk 的结果。
 
 ## 8. UNKNOWN / UNVERIFIED
@@ -189,6 +191,7 @@ ls: files/rootfs-full/usr/lib/xorg/Xorg: No such file or directory
 - 持续定位、后台定位、GNSS 原始测量；USB、蓝牙的完整链路。
 - 相机 DMABUF、通用 V4L2 controls、非整帧裁剪、真实 Camera2 的 GStreamer PTS、跨进程假 fd。
 - 窗口内容到 X server 的零拷贝。
+- Wayland(WD) 上屏链路：立项中，见 LEDGER §22（端口与 Go/No-Go 自检均未开始）。
 - 超过 300 秒的负载型 soak；现有 30 分钟为空载，GPU 有 300 秒四路并发探针。
 
 ## 9. 发布门禁
