@@ -11,6 +11,7 @@
 
 ### 变更
 
+- 2026-11-29：**H67 高通 Adreno 825 的 GMEM 路径**。横屏 2362×1080 下最左约 65px 出现整屏高的半透明脏柱+ 圆角黑块单元格，把 dock 整列挡住；竖屏不出现。`TU_DEBUG=noubwc` 无变化，**`TU_DEBUG=sysmem`（绕开 GMEM）后完全消失、撤掉即复现**。825 的 gmem/sysmem 参数上游与 `whitebelyash/mesa-tu8` 均未实机验证（其注释：no a825 device to test），lfdevs 兼容表把 825 标为实验性；我们的 Turnip 与其 noble 27.0.0-devel 包 md5 相同。处置：`etc/husk/gpu-env.extra` 加 `!TU_DEBUG=sysmem`，**仅对 Adreno 825 生效、禁止全局下发**（其它 Adreno 失去 GMEM 会掉帧；天玑 PanVK 不认此变量）。长期按 `mesa-tu8` 补 `disable_gmem` 后重编 Turnip。证据 `docs/design/evidence/376-wd-a825-gmem-sysmem-20261129.md`
 - 2026-11-28：活动运行路径、Makefile、App、设备测试、探针和基准工具统一为
   `com.linuxhub.myth.husk`；`audit-runtime-package.sh` 只接受这一包名（evidence 368）。
 - README 整篇重排：项目介绍、原理、运行、安装和构建在前，性能、当前门禁和已知限制移到后面；
@@ -19,13 +20,18 @@
   其他运行载体的单次采样。
 - `docs/STATUS.md`、`docs/LIMITATIONS.md`、`docs/RESULTS.md` 与 `CONTRIBUTING.md` 同步统一包名
   和当前能力口径，移除面向读者的宿主差异说明。
+- **WD（Wayland 直连）呈现链独立成仓库 husk-wd（GPL-3.0）**：协议/daemon/生产者库、mutter 46.2
+  后端补丁（52 文件 +10311/−26，干净树零 reject，`ninja` 275/275，`mutter --help` 出现 `--anland`）、
+  EGL/dma-buf 真机探针（PASS 15/0）全部搬去那边。**本仓库是运行时，不再携带 WD 源码**，只消费其产物
+  （`libhusk_wd.so`、Anland 版 mutter、`/run/husk/display.sock` 约定）。运行时上屏仍未验证。
 
 ### 延期账（2026-11-28 登记）
 
 - H60 相机预览帧率：能出画面但逐帧刷新，先量基线再改取帧流水线。
 - H61 标准 VA-API 视频 1080p 停摆：720p 通，1080p / High profile 12–25 帧后卡住。
 - H62 VA 资产未进 dist 与 App assets：`husk_drv_video.so`、`libgstvaapi.so`、`vainfo`，随 H61 同批处理。
-- H63 X11 → WD 迁移：用户指定延后，另行立项。
+- H63 **已立项（不延后）**：Wayland(WD) 呈现链，**高通与天玑最终都走它**，X11 只作过渡；
+  方案、代码级证据与待办见 `LEDGER.md` §22。
 
 ### 高通（Adreno / KGSL）链路（2026-11-28）
 
