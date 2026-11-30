@@ -3,7 +3,7 @@
 #   make check   type-check the runtime for the target it actually runs on
 #   make lint    formatting gate (what CI runs)
 #   make test    unit tests; needs an arm64 Linux host (the shim is inline asm)
-#   make loader  rebuild the embedded loader into the APK's jniLibs
+#   make loader  rebuild the runtime loader (DISTRO selects the pristine input)
 #   make bench   three-runner benchmark (needs a device)
 #   make gate-a  the 38-item acceptance gate + path/V4L2/DRM probes (needs a device)
 #   make server-parity  90-item Linux surface matrix; Rust libc checks (needs a device)
@@ -53,6 +53,7 @@ check:
 	cargo check --manifest-path app-rs/Cargo.toml --target aarch64-linux-android --lib --bin husk-session-guard
 	sh tools/ci/test-locale-defaults.sh
 	sh tools/ci/test-guest-rootfs-selection.sh
+	sh tools/ci/test-loader-distro-selection.sh
 	sh tools/ci/check-fork-safety.sh
 	sh tools/ci/check-shell.sh
 	sh tools/ci/audit-readme-header.sh
@@ -183,9 +184,12 @@ test-device: test
 		ROOTFS="$${ROOTFS:-files/rootfs-full}" \
 		LD="$${LD:-files/linux/husk/libld.so}" sh tools/device-tests/run-unit-tests.sh
 
+# Select only the loader build input; rootfs provisioning and release libc stay unchanged.
+DISTRO ?= ubuntu-24.04
+
 loader:
 	@test -n "$$NDK" || { echo "set NDK=<ndk>/bin (needs clang + llvm-objcopy)" >&2; exit 1; }
-	sh tools/loader/build-embedded-loader.sh
+	DISTRO="$(DISTRO)" sh tools/loader/build-embedded-loader.sh
 
 # --- LD_PRELOAD layers -----------------------------------------------------
 # Two separate .so, not part of the loader: they cover libraries that dlopen

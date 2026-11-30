@@ -1,0 +1,2345 @@
+=== repro-final ===
+$ sh tools/ci/check-loader-repro.sh
+loader repro: PASS ubuntu-24.04 (43f6e91971e10b54c32ec22d337de18134262ed2f6a00106e89188744c7f9076, 1263104 B, entry 0x1aa40, no PT_GNU_PROPERTY)
+loader repro: PASS ubuntu-26.04 (bce9f8c1c20ffdf6f5bac14c1272cdd29b201c6e30717a85a9031e1bbab660f8, 1263168 B, entry 0x1c5c0, no PT_GNU_PROPERTY)
+
+COMMAND_RC=0
+
+=== loader-default ===
+$ make loader
+DISTRO="ubuntu-24.04" sh tools/loader/build-embedded-loader.sh
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/drm-preload/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/path-shim/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/v4l2-preload/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/v4l2-ref-probe/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: value assigned to `w` is never read
+   --> crates/v4l2-shim/src/lib.rs:812:9
+    |
+812 |         w += 1;
+    |         ^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `bytes_per_line` is never used
+   --> crates/v4l2-shim/src/lib.rs:292:8
+    |
+260 | impl Dev {
+    | -------- method in this implementation
+...
+292 |     fn bytes_per_line(&self) -> u32 {
+    |        ^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `v4l2-shim` (lib) generated 2 warnings
+warning: variable does not need to be mutable
+   --> crates/drm-shim/src/lib.rs:419:21
+    |
+419 |                 let mut put = |len_off: usize, ptr_off: usize, data: &[u8]| {
+    |                     ----^^^
+    |                     |
+    |                     help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `drm-shim` (lib) generated 1 warning (run `cargo fix --lib -p drm-shim` to apply 1 suggestion)
+warning: use of deprecated method `core::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> crates/path-shim/src/lib.rs:780:34
+    |
+780 |     if let Ok(slot) = SEEN_COUNT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+    |                                  ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+780 -     if let Ok(slot) = SEEN_COUNT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+780 +     if let Ok(slot) = SEEN_COUNT.try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+    |
+
+warning: value assigned to `jn` is never read
+    --> crates/path-shim/src/lib.rs:1623:18
+     |
+1623 |     let mut jn = 0usize;
+     |                  ^^^^^^ this value is reassigned later and never used
+...
+1642 |         jn = cwd_n.min(PATH_MAX - 1);
+     |         ---------------------------- `jn` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:2287:9
+     |
+2287 |     let mut st = [0u8; 128];
+     |         ----^^
+     |         |
+     |         help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `nl`
+    --> crates/path-shim/src/lib.rs:2376:9
+     |
+2376 |     let nl = name.iter().position(|c| *c == 0).unwrap_or(0);
+     |         ^^ help: if this is intentional, prefix it with an underscore: `_nl`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:2613:9
+     |
+2613 |     let mut put = |line: &mut [u8; 768], at: &mut usize, s: &[u8]| {
+     |         ----^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: value assigned to `k` is never read
+    --> crates/path-shim/src/lib.rs:3981:17
+     |
+3981 |     let mut k = 0usize;
+     |                 ^^^^^^ this value is reassigned later and never used
+...
+3997 |             k = n;
+     |             ----- `k` is overwritten here before the previous value is read
+
+warning: value assigned to `after` is never read
+    --> crates/path-shim/src/lib.rs:4089:21
+     |
+4089 |     let mut after = rest;
+     |                     ^^^^ this value is reassigned later and never used
+...
+4105 |         after = &rest[i + 1..];
+     |         ---------------------- `after` is overwritten here before the previous value is read
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:4548:9
+     |
+4548 |     let mut st = [0u8; 128];
+     |         ----^^
+     |         |
+     |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:4569:9
+     |
+4569 |     let mut buf = [0u8; 65536];
+     |         ----^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:4786:9
+     |
+4786 |     let mut st = [0u8; 128];
+     |         ----^^
+     |         |
+     |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:4827:21
+     |
+4827 |                 let mut buf = [0u8; 65536];
+     |                     ----^^^
+     |                     |
+     |                     help: remove this `mut`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:4963:33
+     |
+4963 |                     if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
+     |                                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:4972:33
+     |
+4972 |                     if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
+     |                                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5023:25
+     |
+5023 |             if let Some(sn) = iio_sys_host(&gp[..n], &mut sysbuf) {
+     |                         ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5032:25
+     |
+5032 |             if let Some(sn) = v4l2_sys_host(&gp[..n], &mut sysbuf) {
+     |                         ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5123:17
+     |
+5123 |     if let Some(sn) = iio_sys_host(&buf[..bl], &mut sysbuf) {
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5132:17
+     |
+5132 |     if let Some(sn) = v4l2_sys_host(&buf[..bl], &mut sysbuf) {
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5304:21
+     |
+5304 |         if let Some(sn) = iio_sys_host(&gp[..n], &mut sysbuf) {
+     |                     ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5313:21
+     |
+5313 |         if let Some(sn) = v4l2_sys_host(&gp[..n], &mut sysbuf) {
+     |                     ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5456:29
+     |
+5456 |                 if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
+     |                             ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5465:29
+     |
+5465 |                 if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
+     |                             ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5635:21
+     |
+5635 |         if let Some(sn) = iio_sys_host(&gp[..n], &mut sysbuf) {
+     |                     ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5653:21
+     |
+5653 |         if let Some(sn) = v4l2_sys_host(&gp[..n], &mut sysbuf) {
+     |                     ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `nl`
+    --> crates/path-shim/src/lib.rs:7123:9
+     |
+7123 |     let nl = name.iter().position(|c| *c == 0).unwrap_or(0);
+     |         ^^ help: if this is intentional, prefix it with an underscore: `_nl`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:8414:17
+     |
+8414 |     if let Some(sn) = iio_sys_host(&gp[..n], &mut sysbuf) {
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:8424:17
+     |
+8424 |     if let Some(sn) = v4l2_sys_host(&gp[..n], &mut sysbuf) {
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `cn`
+    --> crates/path-shim/src/lib.rs:8759:17
+     |
+8759 |             let cn = normalize(&gp[..n], &mut canon);
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_cn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:8847:25
+     |
+8847 |             if let Some(sn) = iio_sys_host(&gp[..n], &mut sbuf) {
+     |                         ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:8857:25
+     |
+8857 |             if let Some(sn) = v4l2_sys_host(&gp[..n], &mut sbuf) {
+     |                         ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `pn`
+    --> crates/path-shim/src/lib.rs:9543:14
+     |
+9543 |     let Some(pn) = proc_fd_path(fd, b"", &mut proc_path) else {
+     |              ^^ help: if this is intentional, prefix it with an underscore: `_pn`
+
+warning: unused variable: `sn`
+     --> crates/path-shim/src/lib.rs:12305:33
+      |
+12305 |                     if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
+      |                                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+     --> crates/path-shim/src/lib.rs:12323:33
+      |
+12323 |                     if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
+      |                                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: value assigned to `at` is never read
+     --> crates/path-shim/src/lib.rs:13611:5
+      |
+13611 |     at += suffix.len();
+      |     ^^^^^^^^^^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:14842:9
+      |
+14842 |     let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:14980:9
+      |
+14980 |     let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:14983:13
+      |
+14983 |         let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |             ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:14987:9
+      |
+14987 |     let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15035:9
+      |
+15035 |     let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15085:9
+      |
+15085 |     let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15295:9
+      |
+15295 |     let n = sem_val_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15317:9
+      |
+15317 |     let n = sem_val_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15337:9
+      |
+15337 |     let n = sem_val_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15400:9
+      |
+15400 |     let n = sem_val_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15585:17
+      |
+15585 |             let n = sem_val_path(semid, &mut p);
+      |                 ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15587:17
+      |
+15587 |             let n = sem_meta_path(semid, &mut p);
+      |                 ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15746:9
+      |
+15746 |     let n = msg_dir_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15775:9
+      |
+15775 |     let n = msg_dir_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15880:9
+      |
+15880 |     let n = msg_dir_path(msqid, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: value assigned to `at` is never read
+     --> crates/path-shim/src/lib.rs:15886:18
+      |
+15886 |     let mut at = 0usize;
+      |                  ^^^^^^ this value is reassigned later and never used
+...
+15897 |     at = 20;
+      |     ------- `at` is overwritten here before the previous value is read
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15963:17
+      |
+15963 |             let n = msg_dir_path(msqid, &mut p);
+      |                 ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:16046:17
+      |
+16046 |             let n = msg_dir_path(msqid, &mut p);
+      |                 ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:16074:17
+      |
+16074 |             let n = msg_meta_path(msqid, &mut p);
+      |                 ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:16112:9
+      |
+16112 |     let n = msg_dir_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: variable does not need to be mutable
+     --> crates/path-shim/src/lib.rs:17481:9
+      |
+17481 |     let mut list = [0u8; 2048];
+      |         ----^^^^
+      |         |
+      |         help: remove this `mut`
+
+warning: value assigned to `handled` is never read
+     --> crates/path-shim/src/lib.rs:17798:21
+      |
+17798 |                     handled = false;
+      |                     ^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+17841 |                 handled = false;
+      |                 --------------- `handled` is overwritten here before the previous value is read
+
+warning: type `KernelRlimit` is more private than the item `setrlimit`
+    --> crates/path-shim/src/lib.rs:6840:1
+     |
+6840 | pub unsafe extern "C" fn setrlimit(resource: CInt, rlim: *const KernelRlimit) -> CInt {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `setrlimit` is reachable at visibility `pub`
+     |
+note: but type `KernelRlimit` is only usable at visibility `pub(crate)`
+    --> crates/path-shim/src/lib.rs:6834:1
+     |
+6834 | struct KernelRlimit {
+     | ^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: constant `SYS_TRUNCATE` is never used
+   --> crates/path-shim/src/lib.rs:196:7
+    |
+196 | const SYS_TRUNCATE: usize = 45;
+    |       ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `0` is never read
+   --> crates/path-shim/src/lib.rs:569:19
+    |
+569 | struct CrashStack([u64; 8192]);
+    |        ---------- ^^^^^^^^^^^
+    |        |
+    |        field in this struct
+    |
+    = help: consider removing this field
+
+warning: constant `MFD_CLOEXEC` is never used
+    --> crates/path-shim/src/lib.rs:2197:7
+     |
+2197 | const MFD_CLOEXEC: usize = 1;
+     |       ^^^^^^^^^^^
+
+warning: function `netif` is never used
+    --> crates/path-shim/src/lib.rs:3973:11
+     |
+3973 | unsafe fn netif(i: usize, out: &mut [u8; 32]) -> Option<usize> {
+     |           ^^^^^
+
+warning: constant `NL_SOCK_DIAG_PROTO` is never used
+     --> crates/path-shim/src/lib.rs:16171:7
+      |
+16171 | const NL_SOCK_DIAG_PROTO: CInt = 4;
+      |       ^^^^^^^^^^^^^^^^^^
+
+warning: function `env_uint_of_pid` is never used
+     --> crates/path-shim/src/lib.rs:16665:11
+      |
+16665 | unsafe fn env_uint_of_pid(pid: CInt, key: &[u8]) -> Option<u32> {
+      |           ^^^^^^^^^^^^^^^
+
+warning: constant `IFA_BROADCAST` is never used
+     --> crates/path-shim/src/lib.rs:17405:7
+      |
+17405 | const IFA_BROADCAST: u16 = 4;
+      |       ^^^^^^^^^^^^^
+
+warning: suspicious definition of the runtime `bcmp` symbol used by the standard library
+  --> crates/path-shim/src/lib.rs:51:1
+   |
+51 | pub unsafe extern "C" fn bcmp(a: *const u8, b: *const u8, n: CSizet) -> CInt {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: expected `unsafe extern "C" fn(*const c_void, *const c_void, usize) -> i32` (for the current target)
+           found    `unsafe extern "C" fn(*const u8, *const u8, usize) -> i32`
+   = help: either fix the signature or remove any attributes like `#[unsafe(no_mangle)]`, `#[unsafe(export_name = "bcmp")]`, or `#[link_name = "bcmp"]`
+   = help: allow this lint if the signature is compatible
+   = note: `#[warn(suspicious_runtime_symbol_definitions)]` on by default
+
+warning: creating a mutable reference to mutable static
+   --> crates/path-shim/src/lib.rs:279:9
+    |
+279 |         XKB_DEFAULT.as_mut_ptr() as *mut CChar
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+    = note: `#[warn(static_mut_refs)]` (part of `#[warn(rust_2024_compatibility)]`) on by default
+
+warning: direct cast of function item into an integer
+   --> crates/path-shim/src/lib.rs:379:16
+    |
+379 |         setenv as usize,
+    |                ^^^^^^^^
+    |
+    = note: `#[warn(function_casts_as_integer)]` on by default
+help: first cast to a pointer `as *const ()`
+    |
+379 |         setenv as *const () as usize,
+    |                ++++++++++++
+
+warning: creating a shared reference to mutable static
+   --> crates/path-shim/src/lib.rs:772:52
+    |
+772 |     let n = SEEN_COUNT.load(Ordering::Acquire).min(SEEN_NR.len());
+    |                                                    ^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> crates/path-shim/src/lib.rs:781:16
+    |
+781 |         if c < SEEN_NR.len() {
+    |                ^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: direct cast of function item into an integer
+    --> crates/path-shim/src/lib.rs:1063:28
+     |
+1063 |         handler: on_sigsys as usize,
+     |                            ^^^^^^^^
+     |
+help: first cast to a pointer `as *const ()`
+     |
+1063 |         handler: on_sigsys as *const () as usize,
+     |                            ++++++++++++
+
+warning: direct cast of function item into an integer
+    --> crates/path-shim/src/lib.rs:1107:26
+     |
+1107 |         handler: on_segv as usize,
+     |                          ^^^^^^^^
+     |
+help: first cast to a pointer `as *const ()`
+     |
+1107 |         handler: on_segv as *const () as usize,
+     |                          ++++++++++++
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:1771:41
+     |
+1771 |             core::slice::from_raw_parts(ROOT_ENV.as_ptr(), ROOT_ENV_LEN),
+     |                                         ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:1777:41
+     |
+1777 |             core::slice::from_raw_parts(ROOT_REAL.as_ptr(), ROOT_REAL_LEN),
+     |                                         ^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:1790:37
+     |
+1790 |         core::slice::from_raw_parts(ROOT_REAL.as_ptr(), ROOT_REAL_LEN)
+     |                                     ^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:1792:37
+     |
+1792 |         core::slice::from_raw_parts(ROOT_ENV.as_ptr(), ROOT_ENV_LEN)
+     |                                     ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:1954:45
+     |
+1954 |         let e = core::slice::from_raw_parts(ROOT_ENV.as_ptr(), ROOT_ENV_LEN);
+     |                                             ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:2256:16
+     |
+2256 |     let room = VTEXT.len() - *at;
+     |                ^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+    --> crates/path-shim/src/lib.rs:2261:48
+     |
+2261 |     core::ptr::copy_nonoverlapping(s.as_ptr(), VTEXT.as_mut_ptr().add(*at), n);
+     |                                                ^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+     |
+     = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:3732:44
+     |
+3732 |     let root = core::slice::from_raw_parts(ROOT_ENV.as_ptr(), ROOT_ENV_LEN);
+     |                                            ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:4514:13
+     |
+4514 |             VTEXT.as_ptr().add(off) as usize,
+     |             ^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: direct cast of function item into an integer
+    --> crates/path-shim/src/lib.rs:4896:16
+     |
+4896 |         fclose as usize,
+     |                ^^^^^^^^
+     |
+help: first cast to a pointer `as *const ()`
+     |
+4896 |         fclose as *const () as usize,
+     |                ++++++++++++
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:7171:13
+     |
+7171 |             BUF.len(),
+     |             ^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:8317:52
+     |
+8317 |                     core::ptr::copy_nonoverlapping(EXE_GUEST.as_ptr(), out as *mut u8, l);
+     |                                                    ^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: direct cast of function item into an integer
+     --> crates/path-shim/src/lib.rs:11449:89
+      |
+11449 |         crate::boot::nr_resolve_name_skip(m, b"dlmopen\0".as_ptr() as usize, 7, dlmopen as usize);
+      |                                                                                         ^^^^^^^^
+      |
+help: first cast to a pointer `as *const ()`
+      |
+11449 |         crate::boot::nr_resolve_name_skip(m, b"dlmopen\0".as_ptr() as usize, 7, dlmopen as *const () as usize);
+      |                                                                                         ++++++++++++
+
+warning: direct cast of function item into an integer
+     --> crates/path-shim/src/lib.rs:11542:89
+      |
+11542 |         crate::boot::nr_resolve_name_skip(m, b"dlclose\0".as_ptr() as usize, 7, dlclose as usize);
+      |                                                                                         ^^^^^^^^
+      |
+help: first cast to a pointer `as *const ()`
+      |
+11542 |         crate::boot::nr_resolve_name_skip(m, b"dlclose\0".as_ptr() as usize, 7, dlclose as *const () as usize);
+      |                                                                                         ++++++++++++
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:12459:11
+      |
+12459 |       while ID_BUSY
+      |  ___________^
+12460 | |         .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+      | |_____________________________________________________________________^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: this type already provides "interior mutability", so its binding doesn't need to be declared as mutable when borrowed with a shared reference
+      |
+12454 - static mut ID_BUSY: AtomicU8 = AtomicU8::new(0);
+12454 + static ID_BUSY: AtomicU8 = AtomicU8::new(0);
+      |
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:12468:5
+      |
+12468 |     ID_BUSY.store(0, Ordering::Release);
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: this type already provides "interior mutability", so its binding doesn't need to be declared as mutable when borrowed with a shared reference
+      |
+12454 - static mut ID_BUSY: AtomicU8 = AtomicU8::new(0);
+12454 + static ID_BUSY: AtomicU8 = AtomicU8::new(0);
+      |
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13298:15
+      |
+13298 |     while i < FAKE_FDS.len() {
+      |               ^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13310:15
+      |
+13310 |     while i < FAKE_FDS.len() {
+      |               ^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13323:15
+      |
+13323 |     while i < FAKE_FDS.len() {
+      |               ^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13386:15
+      |
+13386 |     while i < ADRENO_FDS.len() {
+      |               ^^^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13401:15
+      |
+13401 |     while i < ADRENO_FDS.len() {
+      |               ^^^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13419:15
+      |
+13419 |     while i < ADRENO_FDS.len() {
+      |               ^^^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:13720:24
+      |
+13720 |               let init = DRM_CTX.init(DRM_MALI_FD, |f, req, arg| {
+      |  ________________________^
+13721 | |                 syscall4(SYS_IOCTL, f as usize, req as usize, arg as usize, 0) as i64
+13722 | |             });
+      | |______________^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:13847:17
+      |
+13847 |           let r = DRM_CTX.dispatch(
+      |  _________________^
+13848 | |             |f, req, a| syscall4(SYS_IOCTL, f as usize, req as usize, a as usize, 0) as i64,
+13849 | |             request,
+13850 | |             arg,
+13851 | |         );
+      | |_________^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14019:14
+      |
+14019 |     let ok = V4L2_CTX.init(&p[..rl + suffix.len()]);
+      |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14021:9
+      |
+14021 |         V4L2_CTX.set_trace(true);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14238:9
+      |
+14238 |         V4L2_CTX.is_video_fd(fd)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14251:9
+      |
+14251 |         V4L2_CTX.ioctl(fd, req, arg)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14269:9
+      |
+14269 |         V4L2_CTX.mmap(fd, len, off)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14281:9
+      |
+14281 |         V4L2_CTX.read_frame(fd, out, count)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14293:9
+      |
+14293 |         V4L2_CTX.readv_frame(fd, iov, iovcnt)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14310:16
+      |
+14310 |     let rdev = V4L2_CTX.char_device_rdev(fd);
+      |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14324:9
+      |
+14324 |         V4L2_CTX.close(fd);
+      |         ^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14338:9
+      |
+14338 |         V4L2_CTX.forget_target(fd);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14349:9
+      |
+14349 |         V4L2_CTX.update_nonblock(fd, on);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14395:18
+      |
+14395 |         let fd = V4L2_CTX.open(n);
+      |                  ^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:15110:16
+      |
+15110 |     let slot = SHM_ATT.iter().position(|e| e.1 < 0);
+      |                ^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:15122:17
+      |
+15122 |     for i in 0..SHM_ATT.len() {
+      |                 ^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+  --> crates/path-shim/src/plan.rs:26:39
+   |
+26 |     while i < r.len() && REASON_LEN < REASON.len() {
+   |                                       ^^^^^^^^^^^^ shared reference to mutable static
+   |
+   = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+   = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+  --> crates/path-shim/src/plan.rs:98:33
+   |
+98 |     core::slice::from_raw_parts(REASON.as_ptr(), REASON_LEN)
+   |                                 ^^^^^^^^^^^^^^^ shared reference to mutable static
+   |
+   = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+   = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: `path-shim` (lib) generated 110 warnings (run `cargo fix --lib -p path-shim` to apply 55 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.02s
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/drm-preload/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/path-shim/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/v4l2-preload/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/v4l2-ref-probe/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: variable does not need to be mutable
+   --> crates/nr-tools/src/libc_slots.rs:146:13
+    |
+146 |         let mut emit = |v: u32, out...
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `rw`
+   --> crates/nr-tools/src/libc_slots.rs:414:9
+    |
+414 |     let rw = rw_idx.1;
+    |         ^^ help: if this is intentional, prefix it with an underscore: `_rw`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/nr-tools/src/rootfs.rs:108:13
+    |
+108 |         let mut next = |i: &mut usi...
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/nr-tools/src/status.rs:262:13
+    |
+262 |         let mut next = |i: &mut usi...
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/nr-tools/src/status.rs:288:9
+    |
+288 |     let mut merge = |st: Stanza,
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: constant `ALIGN` is never used
+  --> crates/nr-tools/src/libc_slots.rs:45:7
+   |
+45 | const ALIGN: u64 = 0x4000; // the mo...
+   |       ^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `STUB_LEN` is never used
+  --> crates/nr-tools/src/libc_slots.rs:56:7
+   |
+56 | const STUB_LEN: usize = PATCH_LEN * ...
+   |       ^^^^^^^^
+
+warning: field `size` is never read
+   --> crates/nr-tools/src/libc_slots.rs:280:5
+    |
+277 | struct Sym {
+    |        --- field in this struct
+...
+280 |     size: u64,
+    |     ^^^^
+
+warning: `nr-tools` (bin "nr-tools") generated 8 warnings (run `cargo fix --bin "nr-tools" -p nr-tools` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.02s
+ld-noble2404-ld.so: glibc version from .gnu.version_d = 2.35
+  0x0106bc  set_robust_list(99)  gap=6  next=0x52800080  result ignored
+          before 0xb900d267
+          before 0xa90d8a62
+          before 0xf9007666
+          before 0xf9018a65
+          before 0x39104664
+          before 0x39104a63
+  0x0106f0  rseq(293)  gap=0  next=0x3140041f  RESULT USED - do not nop
+patched 1 site(s) -> ld-stage1.so
+  loader layout: entry 0x1aa40 _dl_init 0x4bb0 bl 0x1aa74 text_end 0x41348 f_base 0x40000 v_base 0x90000
+bss pad: section headers moved 202432 -> 1261568
+bss pad: zeroed file [201116..204800) to keep ld.so's BSS zero
+{
+  "loader": "glibc aarch64 (layout derived from the file)",
+  "shim_loads": [
+    0,
+    131072,
+    327680,
+    393216
+  ],
+  "shim_span": 983040,
+  "hook_vaddr": 1572864,
+  "descriptor_vaddr": 1576960,
+  "rw": [
+    327680,
+    655360
+  ],
+  "externs": 63,
+  "interposed": 214,
+  "relocations": {
+    "relative": 209,
+    "ext": 63,
+    "other": 0
+  },
+  "self_reloc_slots": 209,
+  "file_offset": 262144,
+  "vaddr": 589824,
+  "total_load": 999424,
+  "out_size": 1263104
+}
+-rw-r--r-- 1 Gold Gold 1263104 11月29日 23:37 <repo>/runtime/target/loader/ubuntu-24.04/libld.so
+
+COMMAND_RC=0
+
+=== loader-resolute ===
+$ make loader DISTRO=ubuntu-26.04
+DISTRO="ubuntu-26.04" sh tools/loader/build-embedded-loader.sh
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/drm-preload/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/path-shim/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/v4l2-preload/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/v4l2-ref-probe/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: value assigned to `w` is never read
+   --> crates/v4l2-shim/src/lib.rs:812:9
+    |
+812 |         w += 1;
+    |         ^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `bytes_per_line` is never used
+   --> crates/v4l2-shim/src/lib.rs:292:8
+    |
+260 | impl Dev {
+    | -------- method in this implementation
+...
+292 |     fn bytes_per_line(&self) -> u32 {
+    |        ^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `v4l2-shim` (lib) generated 2 warnings
+warning: variable does not need to be mutable
+   --> crates/drm-shim/src/lib.rs:419:21
+    |
+419 |                 let mut put = |len_off: usize, ptr_off: usize, data: &[u8]| {
+    |                     ----^^^
+    |                     |
+    |                     help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `drm-shim` (lib) generated 1 warning (run `cargo fix --lib -p drm-shim` to apply 1 suggestion)
+warning: use of deprecated method `core::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> crates/path-shim/src/lib.rs:780:34
+    |
+780 |     if let Ok(slot) = SEEN_COUNT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+    |                                  ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+780 -     if let Ok(slot) = SEEN_COUNT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+780 +     if let Ok(slot) = SEEN_COUNT.try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+    |
+
+warning: value assigned to `jn` is never read
+    --> crates/path-shim/src/lib.rs:1623:18
+     |
+1623 |     let mut jn = 0usize;
+     |                  ^^^^^^ this value is reassigned later and never used
+...
+1642 |         jn = cwd_n.min(PATH_MAX - 1);
+     |         ---------------------------- `jn` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:2287:9
+     |
+2287 |     let mut st = [0u8; 128];
+     |         ----^^
+     |         |
+     |         help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `nl`
+    --> crates/path-shim/src/lib.rs:2376:9
+     |
+2376 |     let nl = name.iter().position(|c| *c == 0).unwrap_or(0);
+     |         ^^ help: if this is intentional, prefix it with an underscore: `_nl`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:2613:9
+     |
+2613 |     let mut put = |line: &mut [u8; 768], at: &mut usize, s: &[u8]| {
+     |         ----^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: value assigned to `k` is never read
+    --> crates/path-shim/src/lib.rs:3981:17
+     |
+3981 |     let mut k = 0usize;
+     |                 ^^^^^^ this value is reassigned later and never used
+...
+3997 |             k = n;
+     |             ----- `k` is overwritten here before the previous value is read
+
+warning: value assigned to `after` is never read
+    --> crates/path-shim/src/lib.rs:4089:21
+     |
+4089 |     let mut after = rest;
+     |                     ^^^^ this value is reassigned later and never used
+...
+4105 |         after = &rest[i + 1..];
+     |         ---------------------- `after` is overwritten here before the previous value is read
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:4548:9
+     |
+4548 |     let mut st = [0u8; 128];
+     |         ----^^
+     |         |
+     |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:4569:9
+     |
+4569 |     let mut buf = [0u8; 65536];
+     |         ----^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:4786:9
+     |
+4786 |     let mut st = [0u8; 128];
+     |         ----^^
+     |         |
+     |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/path-shim/src/lib.rs:4827:21
+     |
+4827 |                 let mut buf = [0u8; 65536];
+     |                     ----^^^
+     |                     |
+     |                     help: remove this `mut`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:4963:33
+     |
+4963 |                     if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
+     |                                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:4972:33
+     |
+4972 |                     if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
+     |                                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5023:25
+     |
+5023 |             if let Some(sn) = iio_sys_host(&gp[..n], &mut sysbuf) {
+     |                         ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5032:25
+     |
+5032 |             if let Some(sn) = v4l2_sys_host(&gp[..n], &mut sysbuf) {
+     |                         ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5123:17
+     |
+5123 |     if let Some(sn) = iio_sys_host(&buf[..bl], &mut sysbuf) {
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5132:17
+     |
+5132 |     if let Some(sn) = v4l2_sys_host(&buf[..bl], &mut sysbuf) {
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5304:21
+     |
+5304 |         if let Some(sn) = iio_sys_host(&gp[..n], &mut sysbuf) {
+     |                     ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5313:21
+     |
+5313 |         if let Some(sn) = v4l2_sys_host(&gp[..n], &mut sysbuf) {
+     |                     ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5456:29
+     |
+5456 |                 if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
+     |                             ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5465:29
+     |
+5465 |                 if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
+     |                             ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5635:21
+     |
+5635 |         if let Some(sn) = iio_sys_host(&gp[..n], &mut sysbuf) {
+     |                     ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:5653:21
+     |
+5653 |         if let Some(sn) = v4l2_sys_host(&gp[..n], &mut sysbuf) {
+     |                     ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `nl`
+    --> crates/path-shim/src/lib.rs:7123:9
+     |
+7123 |     let nl = name.iter().position(|c| *c == 0).unwrap_or(0);
+     |         ^^ help: if this is intentional, prefix it with an underscore: `_nl`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:8414:17
+     |
+8414 |     if let Some(sn) = iio_sys_host(&gp[..n], &mut sysbuf) {
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:8424:17
+     |
+8424 |     if let Some(sn) = v4l2_sys_host(&gp[..n], &mut sysbuf) {
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `cn`
+    --> crates/path-shim/src/lib.rs:8759:17
+     |
+8759 |             let cn = normalize(&gp[..n], &mut canon);
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_cn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:8847:25
+     |
+8847 |             if let Some(sn) = iio_sys_host(&gp[..n], &mut sbuf) {
+     |                         ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+    --> crates/path-shim/src/lib.rs:8857:25
+     |
+8857 |             if let Some(sn) = v4l2_sys_host(&gp[..n], &mut sbuf) {
+     |                         ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `pn`
+    --> crates/path-shim/src/lib.rs:9543:14
+     |
+9543 |     let Some(pn) = proc_fd_path(fd, b"", &mut proc_path) else {
+     |              ^^ help: if this is intentional, prefix it with an underscore: `_pn`
+
+warning: unused variable: `sn`
+     --> crates/path-shim/src/lib.rs:12305:33
+      |
+12305 |                     if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
+      |                                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: unused variable: `sn`
+     --> crates/path-shim/src/lib.rs:12323:33
+      |
+12323 |                     if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
+      |                                 ^^ help: if this is intentional, prefix it with an underscore: `_sn`
+
+warning: value assigned to `at` is never read
+     --> crates/path-shim/src/lib.rs:13611:5
+      |
+13611 |     at += suffix.len();
+      |     ^^^^^^^^^^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:14842:9
+      |
+14842 |     let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:14980:9
+      |
+14980 |     let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:14983:13
+      |
+14983 |         let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |             ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:14987:9
+      |
+14987 |     let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15035:9
+      |
+15035 |     let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15085:9
+      |
+15085 |     let n = p.iter().position(|c| *c == 0).unwrap_or(0);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15295:9
+      |
+15295 |     let n = sem_val_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15317:9
+      |
+15317 |     let n = sem_val_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15337:9
+      |
+15337 |     let n = sem_val_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15400:9
+      |
+15400 |     let n = sem_val_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15585:17
+      |
+15585 |             let n = sem_val_path(semid, &mut p);
+      |                 ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15587:17
+      |
+15587 |             let n = sem_meta_path(semid, &mut p);
+      |                 ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15746:9
+      |
+15746 |     let n = msg_dir_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15775:9
+      |
+15775 |     let n = msg_dir_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15880:9
+      |
+15880 |     let n = msg_dir_path(msqid, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: value assigned to `at` is never read
+     --> crates/path-shim/src/lib.rs:15886:18
+      |
+15886 |     let mut at = 0usize;
+      |                  ^^^^^^ this value is reassigned later and never used
+...
+15897 |     at = 20;
+      |     ------- `at` is overwritten here before the previous value is read
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:15963:17
+      |
+15963 |             let n = msg_dir_path(msqid, &mut p);
+      |                 ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:16046:17
+      |
+16046 |             let n = msg_dir_path(msqid, &mut p);
+      |                 ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:16074:17
+      |
+16074 |             let n = msg_meta_path(msqid, &mut p);
+      |                 ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: unused variable: `n`
+     --> crates/path-shim/src/lib.rs:16112:9
+      |
+16112 |     let n = msg_dir_path(id, &mut p);
+      |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: variable does not need to be mutable
+     --> crates/path-shim/src/lib.rs:17481:9
+      |
+17481 |     let mut list = [0u8; 2048];
+      |         ----^^^^
+      |         |
+      |         help: remove this `mut`
+
+warning: value assigned to `handled` is never read
+     --> crates/path-shim/src/lib.rs:17798:21
+      |
+17798 |                     handled = false;
+      |                     ^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+17841 |                 handled = false;
+      |                 --------------- `handled` is overwritten here before the previous value is read
+
+warning: type `KernelRlimit` is more private than the item `setrlimit`
+    --> crates/path-shim/src/lib.rs:6840:1
+     |
+6840 | pub unsafe extern "C" fn setrlimit(resource: CInt, rlim: *const KernelRlimit) -> CInt {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `setrlimit` is reachable at visibility `pub`
+     |
+note: but type `KernelRlimit` is only usable at visibility `pub(crate)`
+    --> crates/path-shim/src/lib.rs:6834:1
+     |
+6834 | struct KernelRlimit {
+     | ^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: constant `SYS_TRUNCATE` is never used
+   --> crates/path-shim/src/lib.rs:196:7
+    |
+196 | const SYS_TRUNCATE: usize = 45;
+    |       ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `0` is never read
+   --> crates/path-shim/src/lib.rs:569:19
+    |
+569 | struct CrashStack([u64; 8192]);
+    |        ---------- ^^^^^^^^^^^
+    |        |
+    |        field in this struct
+    |
+    = help: consider removing this field
+
+warning: constant `MFD_CLOEXEC` is never used
+    --> crates/path-shim/src/lib.rs:2197:7
+     |
+2197 | const MFD_CLOEXEC: usize = 1;
+     |       ^^^^^^^^^^^
+
+warning: function `netif` is never used
+    --> crates/path-shim/src/lib.rs:3973:11
+     |
+3973 | unsafe fn netif(i: usize, out: &mut [u8; 32]) -> Option<usize> {
+     |           ^^^^^
+
+warning: constant `NL_SOCK_DIAG_PROTO` is never used
+     --> crates/path-shim/src/lib.rs:16171:7
+      |
+16171 | const NL_SOCK_DIAG_PROTO: CInt = 4;
+      |       ^^^^^^^^^^^^^^^^^^
+
+warning: function `env_uint_of_pid` is never used
+     --> crates/path-shim/src/lib.rs:16665:11
+      |
+16665 | unsafe fn env_uint_of_pid(pid: CInt, key: &[u8]) -> Option<u32> {
+      |           ^^^^^^^^^^^^^^^
+
+warning: constant `IFA_BROADCAST` is never used
+     --> crates/path-shim/src/lib.rs:17405:7
+      |
+17405 | const IFA_BROADCAST: u16 = 4;
+      |       ^^^^^^^^^^^^^
+
+warning: suspicious definition of the runtime `bcmp` symbol used by the standard library
+  --> crates/path-shim/src/lib.rs:51:1
+   |
+51 | pub unsafe extern "C" fn bcmp(a: *const u8, b: *const u8, n: CSizet) -> CInt {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: expected `unsafe extern "C" fn(*const c_void, *const c_void, usize) -> i32` (for the current target)
+           found    `unsafe extern "C" fn(*const u8, *const u8, usize) -> i32`
+   = help: either fix the signature or remove any attributes like `#[unsafe(no_mangle)]`, `#[unsafe(export_name = "bcmp")]`, or `#[link_name = "bcmp"]`
+   = help: allow this lint if the signature is compatible
+   = note: `#[warn(suspicious_runtime_symbol_definitions)]` on by default
+
+warning: creating a mutable reference to mutable static
+   --> crates/path-shim/src/lib.rs:279:9
+    |
+279 |         XKB_DEFAULT.as_mut_ptr() as *mut CChar
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+    = note: `#[warn(static_mut_refs)]` (part of `#[warn(rust_2024_compatibility)]`) on by default
+
+warning: direct cast of function item into an integer
+   --> crates/path-shim/src/lib.rs:379:16
+    |
+379 |         setenv as usize,
+    |                ^^^^^^^^
+    |
+    = note: `#[warn(function_casts_as_integer)]` on by default
+help: first cast to a pointer `as *const ()`
+    |
+379 |         setenv as *const () as usize,
+    |                ++++++++++++
+
+warning: creating a shared reference to mutable static
+   --> crates/path-shim/src/lib.rs:772:52
+    |
+772 |     let n = SEEN_COUNT.load(Ordering::Acquire).min(SEEN_NR.len());
+    |                                                    ^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> crates/path-shim/src/lib.rs:781:16
+    |
+781 |         if c < SEEN_NR.len() {
+    |                ^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: direct cast of function item into an integer
+    --> crates/path-shim/src/lib.rs:1063:28
+     |
+1063 |         handler: on_sigsys as usize,
+     |                            ^^^^^^^^
+     |
+help: first cast to a pointer `as *const ()`
+     |
+1063 |         handler: on_sigsys as *const () as usize,
+     |                            ++++++++++++
+
+warning: direct cast of function item into an integer
+    --> crates/path-shim/src/lib.rs:1107:26
+     |
+1107 |         handler: on_segv as usize,
+     |                          ^^^^^^^^
+     |
+help: first cast to a pointer `as *const ()`
+     |
+1107 |         handler: on_segv as *const () as usize,
+     |                          ++++++++++++
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:1771:41
+     |
+1771 |             core::slice::from_raw_parts(ROOT_ENV.as_ptr(), ROOT_ENV_LEN),
+     |                                         ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:1777:41
+     |
+1777 |             core::slice::from_raw_parts(ROOT_REAL.as_ptr(), ROOT_REAL_LEN),
+     |                                         ^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:1790:37
+     |
+1790 |         core::slice::from_raw_parts(ROOT_REAL.as_ptr(), ROOT_REAL_LEN)
+     |                                     ^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:1792:37
+     |
+1792 |         core::slice::from_raw_parts(ROOT_ENV.as_ptr(), ROOT_ENV_LEN)
+     |                                     ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:1954:45
+     |
+1954 |         let e = core::slice::from_raw_parts(ROOT_ENV.as_ptr(), ROOT_ENV_LEN);
+     |                                             ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:2256:16
+     |
+2256 |     let room = VTEXT.len() - *at;
+     |                ^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+    --> crates/path-shim/src/lib.rs:2261:48
+     |
+2261 |     core::ptr::copy_nonoverlapping(s.as_ptr(), VTEXT.as_mut_ptr().add(*at), n);
+     |                                                ^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+     |
+     = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:3732:44
+     |
+3732 |     let root = core::slice::from_raw_parts(ROOT_ENV.as_ptr(), ROOT_ENV_LEN);
+     |                                            ^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:4514:13
+     |
+4514 |             VTEXT.as_ptr().add(off) as usize,
+     |             ^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: direct cast of function item into an integer
+    --> crates/path-shim/src/lib.rs:4896:16
+     |
+4896 |         fclose as usize,
+     |                ^^^^^^^^
+     |
+help: first cast to a pointer `as *const ()`
+     |
+4896 |         fclose as *const () as usize,
+     |                ++++++++++++
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:7171:13
+     |
+7171 |             BUF.len(),
+     |             ^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+    --> crates/path-shim/src/lib.rs:8317:52
+     |
+8317 |                     core::ptr::copy_nonoverlapping(EXE_GUEST.as_ptr(), out as *mut u8, l);
+     |                                                    ^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: direct cast of function item into an integer
+     --> crates/path-shim/src/lib.rs:11449:89
+      |
+11449 |         crate::boot::nr_resolve_name_skip(m, b"dlmopen\0".as_ptr() as usize, 7, dlmopen as usize);
+      |                                                                                         ^^^^^^^^
+      |
+help: first cast to a pointer `as *const ()`
+      |
+11449 |         crate::boot::nr_resolve_name_skip(m, b"dlmopen\0".as_ptr() as usize, 7, dlmopen as *const () as usize);
+      |                                                                                         ++++++++++++
+
+warning: direct cast of function item into an integer
+     --> crates/path-shim/src/lib.rs:11542:89
+      |
+11542 |         crate::boot::nr_resolve_name_skip(m, b"dlclose\0".as_ptr() as usize, 7, dlclose as usize);
+      |                                                                                         ^^^^^^^^
+      |
+help: first cast to a pointer `as *const ()`
+      |
+11542 |         crate::boot::nr_resolve_name_skip(m, b"dlclose\0".as_ptr() as usize, 7, dlclose as *const () as usize);
+      |                                                                                         ++++++++++++
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:12459:11
+      |
+12459 |       while ID_BUSY
+      |  ___________^
+12460 | |         .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+      | |_____________________________________________________________________^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: this type already provides "interior mutability", so its binding doesn't need to be declared as mutable when borrowed with a shared reference
+      |
+12454 - static mut ID_BUSY: AtomicU8 = AtomicU8::new(0);
+12454 + static ID_BUSY: AtomicU8 = AtomicU8::new(0);
+      |
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:12468:5
+      |
+12468 |     ID_BUSY.store(0, Ordering::Release);
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: this type already provides "interior mutability", so its binding doesn't need to be declared as mutable when borrowed with a shared reference
+      |
+12454 - static mut ID_BUSY: AtomicU8 = AtomicU8::new(0);
+12454 + static ID_BUSY: AtomicU8 = AtomicU8::new(0);
+      |
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13298:15
+      |
+13298 |     while i < FAKE_FDS.len() {
+      |               ^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13310:15
+      |
+13310 |     while i < FAKE_FDS.len() {
+      |               ^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13323:15
+      |
+13323 |     while i < FAKE_FDS.len() {
+      |               ^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13386:15
+      |
+13386 |     while i < ADRENO_FDS.len() {
+      |               ^^^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13401:15
+      |
+13401 |     while i < ADRENO_FDS.len() {
+      |               ^^^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:13419:15
+      |
+13419 |     while i < ADRENO_FDS.len() {
+      |               ^^^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:13720:24
+      |
+13720 |               let init = DRM_CTX.init(DRM_MALI_FD, |f, req, arg| {
+      |  ________________________^
+13721 | |                 syscall4(SYS_IOCTL, f as usize, req as usize, arg as usize, 0) as i64
+13722 | |             });
+      | |______________^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:13847:17
+      |
+13847 |           let r = DRM_CTX.dispatch(
+      |  _________________^
+13848 | |             |f, req, a| syscall4(SYS_IOCTL, f as usize, req as usize, a as usize, 0) as i64,
+13849 | |             request,
+13850 | |             arg,
+13851 | |         );
+      | |_________^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14019:14
+      |
+14019 |     let ok = V4L2_CTX.init(&p[..rl + suffix.len()]);
+      |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14021:9
+      |
+14021 |         V4L2_CTX.set_trace(true);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14238:9
+      |
+14238 |         V4L2_CTX.is_video_fd(fd)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14251:9
+      |
+14251 |         V4L2_CTX.ioctl(fd, req, arg)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14269:9
+      |
+14269 |         V4L2_CTX.mmap(fd, len, off)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14281:9
+      |
+14281 |         V4L2_CTX.read_frame(fd, out, count)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14293:9
+      |
+14293 |         V4L2_CTX.readv_frame(fd, iov, iovcnt)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14310:16
+      |
+14310 |     let rdev = V4L2_CTX.char_device_rdev(fd);
+      |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14324:9
+      |
+14324 |         V4L2_CTX.close(fd);
+      |         ^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14338:9
+      |
+14338 |         V4L2_CTX.forget_target(fd);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14349:9
+      |
+14349 |         V4L2_CTX.update_nonblock(fd, on);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+     --> crates/path-shim/src/lib.rs:14395:18
+      |
+14395 |         let fd = V4L2_CTX.open(n);
+      |                  ^^^^^^^^^^^^^^^^ mutable reference to mutable static
+      |
+      = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:15110:16
+      |
+15110 |     let slot = SHM_ATT.iter().position(|e| e.1 < 0);
+      |                ^^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+     --> crates/path-shim/src/lib.rs:15122:17
+      |
+15122 |     for i in 0..SHM_ATT.len() {
+      |                 ^^^^^^^^^^^^^ shared reference to mutable static
+      |
+      = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+      = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+      = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+  --> crates/path-shim/src/plan.rs:26:39
+   |
+26 |     while i < r.len() && REASON_LEN < REASON.len() {
+   |                                       ^^^^^^^^^^^^ shared reference to mutable static
+   |
+   = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+   = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+  --> crates/path-shim/src/plan.rs:98:33
+   |
+98 |     core::slice::from_raw_parts(REASON.as_ptr(), REASON_LEN)
+   |                                 ^^^^^^^^^^^^^^^ shared reference to mutable static
+   |
+   = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+   = help: use a type that relies on "interior mutability" instead; to read more on this, visit <https://doc.rust-lang.org/reference/interior-mutability.html>
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: `path-shim` (lib) generated 110 warnings (run `cargo fix --lib -p path-shim` to apply 55 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.02s
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/drm-preload/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/path-shim/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/v4l2-preload/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/v4l2-ref-probe/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: variable does not need to be mutable
+   --> crates/nr-tools/src/libc_slots.rs:146:13
+    |
+146 |         let mut emit = |v: u32, out...
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `rw`
+   --> crates/nr-tools/src/libc_slots.rs:414:9
+    |
+414 |     let rw = rw_idx.1;
+    |         ^^ help: if this is intentional, prefix it with an underscore: `_rw`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/nr-tools/src/rootfs.rs:108:13
+    |
+108 |         let mut next = |i: &mut usi...
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/nr-tools/src/status.rs:262:13
+    |
+262 |         let mut next = |i: &mut usi...
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/nr-tools/src/status.rs:288:9
+    |
+288 |     let mut merge = |st: Stanza,
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: constant `ALIGN` is never used
+  --> crates/nr-tools/src/libc_slots.rs:45:7
+   |
+45 | const ALIGN: u64 = 0x4000; // the mo...
+   |       ^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `STUB_LEN` is never used
+  --> crates/nr-tools/src/libc_slots.rs:56:7
+   |
+56 | const STUB_LEN: usize = PATCH_LEN * ...
+   |       ^^^^^^^^
+
+warning: field `size` is never read
+   --> crates/nr-tools/src/libc_slots.rs:280:5
+    |
+277 | struct Sym {
+    |        --- field in this struct
+...
+280 |     size: u64,
+    |     ^^^^
+
+warning: `nr-tools` (bin "nr-tools") generated 8 warnings (run `cargo fix --bin "nr-tools" -p nr-tools` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.02s
+ld-resolute2604-ld.so: glibc version from .gnu.version_d = 2.35
+  0x0114f4  set_robust_list(99)  gap=6  next=0x528002a0  result ignored
+          before 0xf9007661
+          before 0x39714000
+          before 0xd2800301
+          before 0x39104660
+          before 0xd1190280
+          before 0xa90d8260
+  0x011594  rseq(293)  gap=1  next=0xf94017e4  RESULT USED - do not nop
+          before 0xf2ba8503
+patched 1 site(s) -> ld-stage1.so
+  loader layout: entry 0x1c5c0 _dl_init 0x4da8 bl 0x1c644 text_end 0x41340 f_base 0x40000 v_base 0x90000
+bss pad: section headers moved 200272 -> 1261568
+bss pad: zeroed file [198884..200704) to keep ld.so's BSS zero
+property: cleared 1 PT_GNU_PROPERTY (the shim has no BTI landing pads)
+{
+  "loader": "glibc aarch64 (layout derived from the file)",
+  "shim_loads": [
+    0,
+    131072,
+    327680,
+    393216
+  ],
+  "shim_span": 983040,
+  "hook_vaddr": 1572864,
+  "descriptor_vaddr": 1576960,
+  "rw": [
+    327680,
+    655360
+  ],
+  "externs": 63,
+  "interposed": 214,
+  "relocations": {
+    "relative": 209,
+    "ext": 63,
+    "other": 0
+  },
+  "self_reloc_slots": 209,
+  "file_offset": 262144,
+  "vaddr": 589824,
+  "total_load": 999424,
+  "out_size": 1263168
+}
+-rw-r--r-- 1 Gold Gold 1263168 11月29日 23:37 <repo>/runtime/target/loader/ubuntu-26.04/libld.so
+
+COMMAND_RC=0
+
+=== artifacts ===
+ELF Header:
+  Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00
+  Class:                             ELF64
+  Data:                              2's complement, little endian
+  Version:                           1 (current)
+  OS/ABI:                            UNIX - System V
+  ABI Version:                       0
+  Type:                              DYN (Shared object file)
+  Machine:                           AArch64
+  Version:                           0x1
+  Entry point address:               0x1aa40
+  Start of program headers:          64 (bytes into file)
+  Start of section headers:          1261568 (bytes into file)
+  Flags:                             0x0
+  Size of this header:               64 (bytes)
+  Size of program headers:           56 (bytes)
+  Number of program headers:         7
+  Size of section headers:           64 (bytes)
+  Number of section headers:         24
+  Section header string table index: 23
+
+Elf file type is DYN (Shared object file)
+Entry point 0x1aa40
+There are 7 program headers, starting at offset 64
+
+Program Headers:
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x0266e4 0x0266e4 R E 0x10000
+  LOAD           0x02e988 0x000000000003e988 0x000000000003e988 0x002814 0x0029c0 RW  0x10000
+  DYNAMIC        0x02fe08 0x000000000003fe08 0x000000000003fe08 0x0001a0 0x0001a0 RW  0x8
+  LOAD           0x040000 0x0000000000090000 0x0000000000090000 0x0f4000 0x0f4000 R E 0x10000
+  GNU_EH_FRAME   0x0223f4 0x00000000000223f4 0x00000000000223f4 0x000904 0x000904 R   0x4
+  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10
+  GNU_RELRO      0x02e988 0x000000000003e988 0x000000000003e988 0x001678 0x001678 R   0x1
+
+ Section to Segment mapping:
+  Segment Sections...
+   00
+   01
+   02
+   03
+   04
+   05
+   06
+   None
+ELF Header:
+  Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00
+  Class:                             ELF64
+  Data:                              2's complement, little endian
+  Version:                           1 (current)
+  OS/ABI:                            UNIX - System V
+  ABI Version:                       0
+  Type:                              DYN (Shared object file)
+  Machine:                           AArch64
+  Version:                           0x1
+  Entry point address:               0x1c5c0
+  Start of program headers:          64 (bytes into file)
+  Start of section headers:          1261568 (bytes into file)
+  Flags:                             0x0
+  Size of this header:               64 (bytes)
+  Size of program headers:           56 (bytes)
+  Number of program headers:         9
+  Size of section headers:           64 (bytes)
+  Number of section headers:         25
+  Section header string table index: 24
+
+Elf file type is DYN (Shared object file)
+Entry point 0x1c5c0
+There are 9 program headers, starting at offset 64
+
+Program Headers:
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x029438 0x029438 R E 0x10000
+  LOAD           0x02ed28 0x000000000003ed28 0x000000000003ed28 0x001bbc 0x002618 RW  0x10000
+  DYNAMIC        0x02fe28 0x000000000003fe28 0x000000000003fe28 0x000190 0x000190 RW  0x8
+  LOAD           0x040000 0x0000000000090000 0x0000000000090000 0x0f4000 0x0f4000 R E 0x10000
+  NOTE           0x029418 0x0000000000029418 0x0000000000029418 0x000020 0x000020 R   0x8
+  NULL           0x029418 0x0000000000029418 0x0000000000029418 0x000020 0x000020 R   0x8
+  GNU_EH_FRAME   0x0249dc 0x00000000000249dc 0x00000000000249dc 0x0009b4 0x0009b4 R   0x4
+  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10
+  GNU_RELRO      0x02ed28 0x000000000003ed28 0x000000000003ed28 0x0012d8 0x0012d8 R   0x1
+
+ Section to Segment mapping:
+  Segment Sections...
+   00
+   01
+   02
+   03
+   04
+   05
+   06
+   07
+   08
+   None
+runtime/target/loader/ubuntu-24.04/libld.so
+sha256=43f6e91971e10b54c32ec22d337de18134262ed2f6a00106e89188744c7f9076 size=1263104
+runtime/target/loader/ubuntu-26.04/libld.so
+sha256=bce9f8c1c20ffdf6f5bac14c1272cdd29b201c6e30717a85a9031e1bbab660f8 size=1263168
+APP_DIRECTORY_ABSENT=PASS
+SOURCE_WORKTREE_UNCHANGED=PASS
+UPSTREAM_ACCEPT_SHIM_AND_BENCH_UNCHANGED=PASS
+WORKFLOW_YAML_AND_NO_APK_CONTRACT=PASS
+VERIFY_STATUS=done
+
+=== tools ===
+$ make tools
+cargo build --manifest-path runtime/Cargo.toml -p husk-tools
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/drm-preload/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/path-shim/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/v4l2-preload/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   <repo>/runtime/crates/v4l2-ref-probe/Cargo.toml
+workspace: <repo>/runtime/Cargo.toml
+   Compiling husk-tools v0.1.0 (<repo>/runtime/crates/husk-tools)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.14s
+
+COMMAND_RC=0
