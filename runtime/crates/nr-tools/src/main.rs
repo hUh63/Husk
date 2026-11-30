@@ -87,6 +87,9 @@ struct Elf {
 
 const PT_LOAD: u32 = 1;
 const PT_NOTE: u32 = 4;
+/// `.note.gnu.property`'s program header. Declares the CPU features the file
+/// wants the kernel to enforce (BTI, PAC, GCS); see the embed() comment.
+const PT_GNU_PROPERTY: u32 = 0x6474_e553;
 const PAGE: u64 = 0x1000;
 
 fn die(msg: impl AsRef<str>) -> ! {
@@ -527,31 +530,13 @@ const STT_GNU_IFUNC: u8 = 10;
 const MAGIC: u64 = 0x4E52_484B_4F4F_4B31; // "NRHOOK1"
 const DESC: usize = 48; // 6 x u64, see init-hook.S
 
-// Checked against this loader build; a different glibc must be re-checked.
-const EXPECT_LOADER_BUILD: &str = "glibc 2.39 aarch64";
-const LD_START_BL: usize = 0x1AA74; // `bl _dl_init` inside _start
-const LD_DL_INIT: u64 = 0x4BB0; // its target == _dl_init
-const LD_TEXT_END: u64 = 0x41348; // end of the loader's last segment (vaddr)
-const F_BASE: u64 = 0x40000; // where the shim lands inside the loader (64K-aligned)
-/// Start of the shim's segment, and the reason it is not `F_BASE + SEG_ALIGN`:
-///
-/// the kernel maps every PT_LOAD from `ALIGN_DOWN(p_vaddr, page)` to
-/// `ALIGN_UP(p_vaddr + p_memsz, page)`, using *the kernel's* page size. The
-/// loader's last segment ends at 0x41348, so on a 4 KiB kernel it is mapped up
-/// to 0x42000 and a shim at 0x42000 starts exactly where it stops. On a 16 KiB
-/// kernel that same last segment is mapped up to 0x44000, and a shim at 0x42000
-/// would be mapped from 0x40000 - i.e. MAP_FIXED over the last 16 KiB of the
-/// loader's own .data/.got. The result is a SIGSEGV inside ld.so's startup
-/// before a single syscall of ours runs (measured 2026-11-23: 4 KiB device fine,
-/// 16 KiB kernel dead after execve with SEGV_ACCERR, no mprotect in strace).
-///
-/// So the shim must live at least one 64 KiB page above the loader's last
-/// segment, while staying congruent with F_BASE modulo SEG_ALIGN.
-const V_BASE: u64 = 0x90000;
+// Build label printed by `embed`. The numbers behind it are derived from the
+// loader file (see derive_layout), not assumed from this string.
+const EXPECT_LOADER_BUILD: &str = "glibc aarch64 (layout derived from the file)";
 /// Alignment declared for the shim's segment: the largest page size we support.
-/// `(V_BASE - F_BASE) % SEG_ALIGN == 0` keeps p_offset == p_vaddr (mod SEG_ALIGN),
-/// and `V_BASE >= ALIGN(LD_TEXT_END, SEG_ALIGN)` keeps the shim out of the
-/// loader's own pages at every one of 4K/16K/64K.
+/// `(v_base - f_base) % SEG_ALIGN == 0` keeps p_offset == p_vaddr (mod SEG_ALIGN),
+/// and `v_base >= ALIGN(text_end, SEG_ALIGN)` keeps the shim out of the loader's
+/// own pages at every one of 4K/16K/64K.
 const SEG_ALIGN: u64 = 0x10000;
 
 /// Deliberately not interposed: our own entry points and compiler glue.
@@ -620,12 +605,143 @@ struct EmbedSummary {
     other: usize,
     self_reloc_slots: usize,
     total_load: u64,
+    f_base: u64,
+    v_base: u64,
     out_size: usize,
+}
+
+/// First four instructions of `_dl_init`'s body. glibc 2.39 (noble) and 2.43
+/// (resolute) compile this function the same way, so it is a usable locator;
+/// the search has to be unique, or the tool refuses: patching the wrong address
+/// here produces a loader that boots into nothing and says why only much later.
+const DL_INIT_FP: [u8; 16] = [
+    0xfd, 0x7b, 0xbb, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf3, 0x53, 0x01, 0xa9, 0xf3, 0x01, 0x00, 0x90,
+];
+/// `paciasp`, which 2.43 puts in front of that body (PAC/BTI prologue).
+const PAC_KEY_A: u32 = 0xd503_233f;
+
+/// Everything the surgery needs to know about *this* loader, derived from the
+/// file. These numbers used to be hard-coded for one glibc build, which silently
+/// stopped matching the moment the guest rootfs moved to a newer glibc.
+struct Layout {
+    dl_init: u64,
+    start_bl: usize,
+    text_end: u64,
+    f_base: u64,
+    v_base: u64,
+}
+
+fn derive_layout(ld: &Elf) -> Layout {
+    let l0 = ld
+        .phdrs
+        .iter()
+        .find(|p| p.typ == PT_LOAD)
+        .unwrap_or_else(|| die("loader has no PT_LOAD"));
+    if !(l0.vaddr == 0 && l0.off == 0) {
+        die("loader LOAD0 not at 0");
+    }
+    if l0.flags & 1 == 0 {
+        die("loader LOAD0 is not executable");
+    }
+    if !(ld.e_entry >= l0.vaddr && ld.e_entry < l0.vaddr + l0.filesz) {
+        die(format!(
+            "loader entry {:#x} is outside its executable segment",
+            ld.e_entry
+        ));
+    }
+    // `_dl_init` by fingerprint, then undo the PAC prologue when this glibc has one.
+    let mut hit: Option<usize> = None;
+    let mut off = 0usize;
+    while off + DL_INIT_FP.len() <= ld.data.len() {
+        if ld.data[off..off + DL_INIT_FP.len()] == DL_INIT_FP {
+            if hit.is_some() {
+                die("loader has more than one _dl_init candidate");
+            }
+            hit = Some(off);
+        }
+        off += 4;
+    }
+    let body = hit.unwrap_or_else(|| die("no _dl_init candidate in this loader"));
+    let mut dl_init = body as u64;
+    if body >= 4 && u32le(&ld.data, body - 4) == PAC_KEY_A {
+        dl_init -= 4;
+    }
+    // Its single `bl` call site: that instruction is where the init hook goes.
+    let mut site: Option<usize> = None;
+    let end = (l0.vaddr + l0.filesz) as usize;
+    let mut i = l0.vaddr as usize;
+    while i + 4 <= end {
+        let w = u32le(&ld.data, i);
+        if w & 0xFC00_0000 == 0x9400_0000 {
+            let mut imm = (w & 0x03FF_FFFF) as i64;
+            if imm & 0x0200_0000 != 0 {
+                imm -= 1 << 26;
+            }
+            if (i as i64 + imm * 4) as u64 == dl_init {
+                if site.is_some() {
+                    die("more than one `bl _dl_init` in the loader");
+                }
+                site = Some(i);
+            }
+        }
+        i += 4;
+    }
+    let start_bl = site.unwrap_or_else(|| die("no `bl _dl_init` in the loader"));
+    // Shim placement: the file part goes after the loader's own bytes, the vaddr
+    // part four 64 KiB pages above its last segment - the margin the baseline
+    // loader needed so the kernel's page-rounded mapping never shares a page
+    // with the shim. The kernel maps every PT_LOAD from ALIGN_DOWN(p_vaddr, page)
+    // to ALIGN_UP(p_vaddr + p_memsz, page) using *the kernel's* page size: a
+    // loader whose last segment ends at 0x41348 is mapped up to 0x42000 on 4K but
+    // 0x44000 on 16K, so a shim at the 4K boundary would be MAP_FIXED over the
+    // loader's own .data/.got on 16K (measured 2026-11-23: 4K device fine,
+    // 16K kernel dead after execve with SEGV_ACCERR, no mprotect in strace).
+    let text_end = ld
+        .phdrs
+        .iter()
+        .filter(|p| p.typ == PT_LOAD)
+        .map(|p| p.vaddr + p.memsz)
+        .max()
+        .unwrap_or(0);
+    let f_base = align(ld.data.len() as u64, SEG_ALIGN);
+    let v_base = align(text_end, SEG_ALIGN) + 4 * SEG_ALIGN;
+    println!(
+        "  loader layout: entry {:#x} _dl_init {:#x} bl {:#x} text_end {:#x} f_base {:#x} v_base {:#x}",
+        ld.e_entry, dl_init, start_bl, text_end, f_base, v_base
+    );
+    Layout {
+        dl_init,
+        start_bl,
+        text_end,
+        f_base,
+        v_base,
+    }
 }
 
 fn embed(shim_path: &str, loader_path: &str, hook_path: &str, out_path: &str) -> EmbedSummary {
     let shim = Elf::open(shim_path);
     let ld = Elf::open(loader_path);
+    let lay = derive_layout(&ld);
+    // Shadow the reference names with this loader's own numbers. Every check
+    // below still runs against the file; nothing is carried over from a
+    // previous glibc.
+    #[allow(non_snake_case)]
+    let (LD_START_BL, LD_DL_INIT, LD_TEXT_END, F_BASE, V_BASE) = (
+        lay.start_bl,
+        lay.dl_init,
+        lay.text_end,
+        lay.f_base,
+        lay.v_base,
+    );
+    // Overlap is decided with the kernel's page size, not ours: on a 16K/64K
+    // kernel the loader's last segment is mapped past its p_memsz, so the
+    // comparison must use the largest page we support.
+    if V_BASE < align(LD_TEXT_END, SEG_ALIGN) + (F_BASE % SEG_ALIGN) {
+        die("shim would share a page with the loader's own segments");
+    }
+    if F_BASE % SEG_ALIGN != V_BASE % SEG_ALIGN {
+        die("offset/vaddr must be congruent modulo the largest page size");
+    }
     let mut hook = fs::read(hook_path).unwrap_or_else(|e| die(format!("{hook_path}: {e}")));
     let sec = sections(&shim);
     let dynsym = sec
@@ -637,9 +753,9 @@ fn embed(shim_path: &str, loader_path: &str, hook_path: &str, out_path: &str) ->
     let nsyms = (dynsym.size / 24) as usize;
 
     // ------------------------------------------------------------- loader ---
-    if ld.e_entry != 0x1AA40 {
-        die(format!("unexpected loader entry {:#x}", ld.e_entry));
-    }
+    // The entry point, `_dl_init` and its single `bl` call site were derived
+    // from this loader by derive_layout() (the shadowed bindings above); the
+    // checks below re-validate them against the file instead of trusting them.
     let l0 = ld
         .phdrs
         .iter()
@@ -670,10 +786,14 @@ fn embed(shim_path: &str, loader_path: &str, hook_path: &str, out_path: &str) ->
         .enumerate()
         .filter(|(_, p)| p.typ == PT_NOTE)
         .collect();
-    if notes.len() != 1 {
-        die("expected exactly one PT_NOTE to repurpose");
+    if notes.is_empty() {
+        die("no PT_NOTE segment to repurpose");
     }
-    let (note_idx, note) = notes[0];
+    // glibc 2.43 ships three (build-id, ABI tag, GNU property). Any of them can
+    // carry the stub page - the loader never reads its own notes at run time -
+    // so the largest is taken, which keeps the baseline loader's layout where
+    // there is only one.
+    let (note_idx, note) = notes.iter().max_by_key(|(_, p)| p.filesz).copied().unwrap();
     if note.filesz > 0x40 {
         die("PT_NOTE is larger than expected");
     }
@@ -927,6 +1047,31 @@ fn embed(shim_path: &str, loader_path: &str, hook_path: &str, out_path: &str) ->
         );
     }
 
+    // ------------------------------------------------------- no BTI, no GCS ---
+    // The shim is the one object in this file that gets entered through an
+    // *indirect* branch: `blr x16` from init-hook.S, and `br x17` from every
+    // redirected libc slot. BTI landing pads need `-Z branch-protection=bti`,
+    // which stable Rust does not expose, so the loader must not advertise BTI
+    // at all. With the property header gone the kernel does not turn on
+    // PROT_BTI, and glibc stops mapping the guest libraries with it either
+    // (HWCAP2_BTI is cleared), which is the same state the noble loader was in.
+    // Measured on resolute (glibc 2.43 - the first guest whose ld.so declares
+    // BTI): without this every guest binary dies with SIGILL on nr_boot's first
+    // instruction, pc = shim+0x375e4, x16 = pc, i.e. a branch-target exception.
+    let phoff = u64le(&out, 0x20) as usize;
+    let phentsize = u16le(&out, 0x36) as usize;
+    let phnum = u16le(&out, 0x38) as usize;
+    let mut cleared = 0;
+    for i in 0..phnum {
+        let o = phoff + i * phentsize;
+        if u32le(&out, o) == PT_GNU_PROPERTY {
+            put_u32(&mut out, o, 0); // PT_NULL
+            cleared += 1;
+        }
+    }
+    if cleared > 0 {
+        eprintln!("property: cleared {cleared} PT_GNU_PROPERTY (the shim has no BTI landing pads)");
+    }
     fs::write(out_path, &out).unwrap_or_else(|e| die(format!("{out_path}: {e}")));
 
     EmbedSummary {
@@ -942,6 +1087,8 @@ fn embed(shim_path: &str, loader_path: &str, hook_path: &str, out_path: &str) ->
         other: n_other,
         self_reloc_slots: relative_slots.len(),
         total_load: total,
+        f_base: F_BASE,
+        v_base: V_BASE,
         out_size: out.len(),
     }
 }
@@ -979,8 +1126,8 @@ fn print_summary(s: &EmbedSummary) {
     o += &format!("  \"relocations\": {{\n    \"relative\": {},\n    \"ext\": {},\n    \"other\": {}\n  }},\n",
                   s.relative, s.ext, s.other);
     o += &format!("  \"self_reloc_slots\": {},\n", s.self_reloc_slots);
-    o += &format!("  \"file_offset\": {},\n", F_BASE);
-    o += &format!("  \"vaddr\": {},\n", V_BASE);
+    o += &format!("  \"file_offset\": {},\n", s.f_base);
+    o += &format!("  \"vaddr\": {},\n", s.v_base);
     o += &format!("  \"total_load\": {},\n", s.total_load);
     o += &format!("  \"out_size\": {}\n}}", s.out_size);
     println!("{o}");
@@ -1229,15 +1376,6 @@ fn main() -> ExitCode {
         "embed" => {
             if args.len() < 5 {
                 die("usage: nr-tools embed <shim.so> <loader.orig> <hook.bin> <out.so>");
-            }
-            // Overlap is decided with the kernel's page size, not ours: on a
-            // 16K/64K kernel the loader's last segment is mapped past its
-            // p_memsz, so the comparison must use the largest page we support.
-            if V_BASE < align(LD_TEXT_END, SEG_ALIGN) + (F_BASE % SEG_ALIGN) {
-                die("shim would share a page with the loader's own segments");
-            }
-            if F_BASE % SEG_ALIGN != V_BASE % SEG_ALIGN {
-                die("offset/vaddr must be congruent modulo the largest page size");
             }
             let s = embed(&args[1], &args[2], &args[3], &args[4]);
             // The output must be loadable on a 16 KiB-page kernel, not just on

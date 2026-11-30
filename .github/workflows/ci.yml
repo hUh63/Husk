@@ -91,6 +91,40 @@ jobs:
           -p location-probe -p audio-capture-probe -p runtime-probe -p husk-tools
           -p video-protocol -p husk-va-driver
 
+  loader:
+    name: loader reproducibility (two glibc inputs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: runtime
+      - name: Resolve NDK
+        id: ndk
+        run: |
+          set -eu
+          # ubuntu-latest 没有 ANDROID_NDK_LATEST_HOME（那是 android runner 镜像才有的），
+          # 以前这里直接拼 ${{ env.ANDROID_NDK_LATEST_HOME }}/toolchains/... 于是得到
+          # "/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" 这种路径，作业必红。
+          # 先找镜像里预装的，没有就自己装一个。
+          sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+          test -n "$sdk" || { echo "no ANDROID_HOME on this runner" >&2; exit 1; }
+          ndk_dir=$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "${ndk_dir:-}" ]; then
+            sdkmanager=$(command -v sdkmanager || echo "$sdk/cmdline-tools/latest/bin/sdkmanager")
+            "$sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+            ndk_dir="$sdk/ndk/27.2.12479018"
+          fi
+          test -x "$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          echo "ndk=$ndk_dir" >> "$GITHUB_OUTPUT"
+      - name: build each loader twice and compare bytes
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/bin
+        run: sh tools/ci/check-loader-repro.sh
+
   preloads:
     name: LD_PRELOAD layers (build + export contract)
     runs-on: ubuntu-latest
@@ -168,6 +202,9 @@ jobs:
 
       - name: runtime boundary contract
         run: sh tools/ci/test-runtime-boundary.sh
+
+      - name: loader input selection
+        run: sh tools/ci/test-loader-distro-selection.sh
 
       - name: sh -n every script
         run: |

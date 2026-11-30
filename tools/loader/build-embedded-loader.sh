@@ -2,7 +2,7 @@
 # Build the loader-embedded path shim, end to end, from the pristine inputs.
 #
 #   path-shim (Rust, no_std, zero DT_NEEDED)
-#     -> one 64 KiB-aligned R|E segment (F_BASE/V_BASE differ by SEG_ALIGN)
+#     -> one 64 KiB-aligned R|E segment (placement derived from the loader)
 #     -> init-hook.S  (_dl_init hook, 176 bytes, no relocations)
 #     -> nr-tools embed  (one extra R|E PT_LOAD in ld.so, all relocations baked)
 #
@@ -10,9 +10,8 @@
 # implementation. The Python scripts it replaced were kept as an oracle until the
 # port reproduced them byte for byte; recover them from commit 665ec31^.
 #
-# Prints the numbers nr-tools asserted/derived. Nothing here is a hard-coded
-# offset: the tool checks the loader it is given and refuses to patch a different
-# one.
+# Prints the layout nr-tools derives from the input loader. Missing or ambiguous
+# instruction patterns are rejected instead of patching an assumed offset.
 set -e
 cd "$(dirname "$0")"
 ROOT=$(cd ../.. && pwd)
@@ -26,16 +25,16 @@ case "$NDK" in
     *) NDK=$NDK/bin ;;
 esac
 [ -x "$NDK/clang" ] || { echo "$0: no clang at $NDK/clang" >&2; exit 1; }
-# The APK packages the loader from jniLibs, so that is where a plain build puts
-# it. It is a build output and is not tracked (see .gitignore).
-OUT=${OUT:-$ROOT/app/app/src/main/jniLibs/arm64-v8a}
+# Runtime build output only; the consuming application handles its own packaging.
+DISTRO=${DISTRO:-ubuntu-24.04}
+OUT=${OUT:-$ROOT/runtime/target/loader/$DISTRO}
 HOOK_CFLAGS=${HOOK_CFLAGS:-}
 SHIM_STRIP=${SHIM_STRIP:-symbols}
-# The base loader must come from the rootfs that will actually run: ld.so and
-# libc are a matched pair, and the *_dl_init/scan sites are version-checked.
-# ld-noble2404-ld.so is the untouched loader of the Ubuntu 24.04 rootfs used on
-# the test device; override with LOADER=<path> for another rootfs.
-LOADER=${LOADER:-ld-noble2404-ld.so}
+# ld.so and the guest libc are a matched pair. DISTRO selects a pristine loader
+# input, not a provisioned or supported desktop tree. Ubuntu 24.04 stays default.
+# The mapping is shared with the regression test; LOADER can override the input.
+DISTRO_LOADER=$(sh "$ROOT/tools/loader/loader-for-distro.sh" "$DISTRO")
+LOADER=${LOADER:-$DISTRO_LOADER}
 
 cd "$ROOT/runtime"
 # max-page-size is 64 KiB on purpose: the kernel maps each PT_LOAD from
