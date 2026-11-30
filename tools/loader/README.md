@@ -108,6 +108,34 @@ Diagnostics: `NR_BOOT_DEBUG=1` makes the loader print, per process,
 register frame — this ROM writes no tombstone for these child processes, so a
 fault is otherwise invisible.
 
+## Adding a distribution input
+
+The loader is matched to the guest libc, so every distribution that ships its
+own glibc needs its own pristine `ld.so` input. Adding one is two steps and no
+code:
+
+1. Drop the untouched loader in as `tools/loader/ld-<name>-ld.so` (never the
+   patched output, never a host copy).
+2. Add one line to the table in `tools/loader/loader-for-distro.sh`, e.g.
+   `ubuntu-24.10|24.10|oracular) printf '%s\n' ld-oracular2410-ld.so ;;`.
+
+Then `make loader DISTRO=<name>`. Nothing else reads the table, so a second copy
+of it is the only way a tree can silently get built from the wrong loader —
+that is why the script is the single implementation and
+`tools/ci/test-loader-distro-selection.sh` asserts both the mapping and the
+Makefile pass-through.
+
+Two things stay per-distribution on purpose:
+
+* The default never moves. `ubuntu-24.04` is the delivery baseline; a new input
+  is an additional build target, not a new default.
+* A checked-in loader input is a build regression input only. It does not
+  provision a rootfs, does not pick a desktop, and does not imply that
+  distribution is supported. Rootfs and desktop selection live elsewhere.
+
+Distributions that only differ by desktop environment (GNOME vs KDE) on the same
+glibc do not need a new loader input — one `ld.so` covers both.
+
 ## Status
 
 * WORKING (measured, `docs/design/evidence/27` and `32`): RMX3357 / Android 13 /
@@ -115,6 +143,11 @@ fault is otherwise invisible.
   no `LD_PRELOAD`, 600 s soak with zero zombies.
 * The `svc` sites are located by pattern with a glibc version self-check
   (`nr-tools scan-syscalls`); updating the count expectations is a deliberate human step.
+* The embed layout is derived from the input ELF since 2026-11-30: `_dl_init` by
+  fingerprint, its single `bl` call site, and the shim's `f_base`/`v_base` from
+  the file length and last PT_LOAD. Missing or ambiguous matches abort the build.
+  Noble output is byte-identical to the previous hard-coded build
+  (`docs/design/evidence/381-loader-layout.md`).
 * A 16K-page kernel is untested. The stub blob is placed at a 4K-aligned
   `NR_STUB_VADDR`; on a 16K kernel that placement (and every `mprotect` length in
   the shim) must be built from `AT_PAGESZ` instead of a literal 4096. See
