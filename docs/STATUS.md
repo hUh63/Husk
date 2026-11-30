@@ -21,7 +21,7 @@ Husk 是 Linux ARM64 用户态运行时，不是桌面发行版，也不是恶�
 - 静态 ELF、raw syscall、不经过 loader 的进程不受 GOT 改写控制，不能用来隔离不可信代码。
 
 loader 构建从输入 ELF 推导布局；noble/resolute 两份输入的字节复现见
-[evidence 377](design/evidence/377-loader-layout.md)。默认交付基线仍为 Ubuntu 24.04，
+[evidence 381](design/evidence/381-loader-layout.md)。默认交付基线仍为 Ubuntu 24.04，
 该构建回归不代表 26.04 桌面树或天玑端的验收。
 
 ## 2. 最终安装树

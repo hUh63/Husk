@@ -7,6 +7,23 @@
 **每条结论都带证据编号**，原始输出在 `docs/design/evidence/`。0.0.1 之前的工程日记（36 条，
 按时间顺序）在 [`docs/design/DEVLOG.md`](docs/design/DEVLOG.md)。
 
+## [未发布]
+
+### 变更
+
+- 2026-11-30：**loader 布局改为从输入 ELF 推导**，不再写死 `_dl_init`、`bl` 调用点与 shim 落位。
+  `nr-tools embed` 按 16 字节指纹定位 `_dl_init`、扫描唯一 `bl` 调用点、按文件长度与最后一段
+  vaddr 算 `f_base`/`v_base`；指纹或调用点缺失、出现歧义时拒绝构建。嵌入后清零
+  `PT_GNU_PROPERTY`，让带 BTI/PAC 的新 glibc loader 不以 BTI 状态进入 guest。
+  新增 `tools/loader/loader-for-distro.sh` 单点映射与 `ld-resolute2604-ld.so` 输入，
+  `make loader` 默认仍是 `ubuntu-24.04`，输出改到 `runtime/target/loader/<DISTRO>/`。
+  CI 增加独立 `loader` 作业，两份输入各构建两次比对字节。**交付资产零变化**：本分支构建的
+  noble loader 与 `ced45de` 构建结果、与 App 内下发的 `libld.so` 字节完全相同
+  （`0c55ff38…`，1263104 B）。证据 `docs/design/evidence/381-loader-layout.md`（PR #2，作者 sjszero）。
+- 2026-11-30：`CHANGELOG.md` 的待办小节标题由「移交 0.0.39（2026-11-28 登记，0.0.38 未做）」
+  改为「移交待办」，版本号保留在正文。生成器把 `###` 提升为正文标题，原标题被
+  `test-release-notes.sh` 判成重复版本标题，`make check` 自 `e4c605b` 起一直红。
+
 ## [0.0.38] - 2026-11-29
 
 ### 变更

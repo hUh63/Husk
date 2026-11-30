@@ -1,6 +1,9 @@
-# 377：loader 布局推导与两份 glibc 输入回归
+# 381：loader 布局推导与两份 glibc 输入回归
 
-日期：2026-11-29。基线：`56e9aa661f85646b1e50e7424fb389c5dc108b52`。
+记录日期：2026-11-29（原始构建与门禁）。提交日期：2026-11-30。
+原始基线 `56e9aa661f85646b1e50e7424fb389c5dc108b52`；2026-11-30 由作者 rebase 到
+`ced45de`，以 `0b92e67` 合入 main。编号原为 377，与本仓库 HuskWD 侧已占用的 377 冲突，
+合入后改为 381。
 
 ## 范围与环境
 
@@ -73,9 +76,9 @@ release-notes test: release body repeats a version heading
 只将个人绝对路径替换为 `<repo>` / `<workspace>` / `<home>`，并清理行尾空格；
 未删节编译诊断、测试结果或退出码。
 
-- [完整 make check 输出](377-loader-layout-check.log)
-- [loader 构建、字节复现及 ELF 输出](377-loader-layout-build.log)
-- [工具版本、其他门禁、基线阻塞与输入哈希](377-loader-layout-gates.log)
+- [完整 make check 输出](381-loader-layout-check.log)
+- [loader 构建、字节复现及 ELF 输出](381-loader-layout-build.log)
+- [工具版本、其他门禁、基线阻塞与输入哈希](381-loader-layout-gates.log)
 
 ## 2026-11-30：修复阻塞后的完整复验
 
@@ -92,5 +95,27 @@ release-notes test: release body repeats a version heading
 - 文档链接检查：408 个 Markdown 文件，0 个坏链接；版本检查：`0.0.38`。
 - 本地仍无 release tags，tag sequence 按脚本标记 SKIP，仍不计为覆盖。
 
-[本次完整 make check 输出](377-loader-layout-check-20261130.log) 保留全部诊断与 `COMMAND_RC=0`。
+[本次完整 make check 输出](381-loader-layout-check-20261130.log) 保留全部诊断与 `COMMAND_RC=0`。
 日志 SHA-256：`6f4dbe4d34ba42ae7b27a3a70a4bc2fb6edba86ecae7eac9ceb29e4dfeececf2`。
+
+## 2026-11-30：合入前的独立复验（本仓库维护者）
+
+合入 PR #2 前，在 macOS + NDK 29 + rustc 1.100 上独立复跑，工具链与作者不同，
+sha256 因此不同，尺寸与结构一致：
+
+- `make lint`：RC=0。
+- `sh tools/ci/test-loader-distro-selection.sh`：PASS。
+- `sh tools/ci/check-loader-repro.sh`：两份输入各构建两次字节一致；noble 1263104 B、
+  resolute 1263168 B，两者均无 `PT_GNU_PROPERTY`，入口分别 `0x1aa40` / `0x1c5c0`。
+- 18 个 `tools/ci/*.sh` 门禁全部 RC=0；`husk-tools check-links` 408 个文件 0 坏链；
+  `version ok: 0.0.38`。
+- `cargo test -p nr-tools`：7/7 通过。`cargo clippy -p nr-tools --target aarch64-unknown-linux-gnu`
+  警告 14 条，与未改动的 main 完全一致，零新增。
+
+关键回归：用本分支构建的 noble loader 与 `ced45de` 构建结果 **字节完全相同**
+（`0c55ff383bc4e3d1891b997ca2a134aca47e25d87598a66f1bf5d773766c744d`，1263104 B），
+也与 App 内下发的那份 `assets/husk/arm64-v8a/libld.so` 相同（2026-11-29 18:19）。
+即：布局推导落到与原硬编码值相同的地址上，交付资产零变化。
+
+未覆盖：全量 `cargo check --workspace` 与设备验收在本机未执行，缺 `GUEST_SYSROOT`；
+作者的 resolute rootfs 真机测试属其自有环境，未复验。
