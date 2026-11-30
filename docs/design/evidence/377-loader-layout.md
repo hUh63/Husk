@@ -53,9 +53,9 @@ make loader DISTRO=ubuntu-26.04
 
 这些是当前上游 shim 的构建结果，不能与旧版设备验证的 loader 哈希混用。
 
-## make check 的现有阻塞
+## 2026-11-29：make check 阻塞（历史记录）
 
-`make check` 确实执行，最终 RC=2，未记为通过。runtime workspace 的 aarch64 cargo check、
+当日 `make check` 确实执行，最终 RC=2，未记为通过。runtime workspace 的 aarch64 cargo check、
 host 单元测试、clippy 和 app-rs Android cargo check 已完成，随后停在：
 
 ```text
@@ -64,7 +64,7 @@ release-notes test: release body repeats a version heading
 ```
 
 生成的 Release 正文含上游已有标题 `## 移交 0.0.39（2026-11-28 登记，0.0.38 未做）`。
-`CHANGELOG.md`、`VERSION`、生成器与测试脚本相对基线均无差异；未在 loader 补丁中修改它们。
+当时 `CHANGELOG.md`、`VERSION`、生成器与测试脚本相对基线均无差异，未在 loader 补丁中修改它们。
 停点之后的独立脚本、loader 复现、tools 构建及版本检查另行执行，结果见日志。
 本地没有 release tags，offline release audit 明确跳过 tag sequence，不计为覆盖。
 
@@ -76,3 +76,21 @@ release-notes test: release body repeats a version heading
 - [完整 make check 输出](377-loader-layout-check.log)
 - [loader 构建、字节复现及 ELF 输出](377-loader-layout-build.log)
 - [工具版本、其他门禁、基线阻塞与输入哈希](377-loader-layout-gates.log)
+
+## 2026-11-30：修复阻塞后的完整复验
+
+基于 rebase 后的 `796b1a126fd808e5754e3f52fba25b4dda134044`，将 `CHANGELOG.md`
+中的待办小节标题改为“移交待办”，把原有登记日期、未完成版本和移交版本保留到正文。
+生成器会将小节标题提升为 Release 正文标题；这项调整避免正文出现版本标题，未修改生成器或测试门禁。
+
+沿用上述 ARM64 原生 LLVM 与仓库外 cargo 包装环境，实际完整执行 `make check`，
+最终 **RC=0，用时 22.08 秒**。
+
+- cargo fmt、workspace cargo check、host 单元测试、clippy、app-rs Android cargo check 完成。
+- release-notes 与其余 CI shell 门禁通过。
+- 两份 loader 各构建两次，字节一致，SHA-256 与上表一致。
+- 文档链接检查：408 个 Markdown 文件，0 个坏链接；版本检查：`0.0.38`。
+- 本地仍无 release tags，tag sequence 按脚本标记 SKIP，仍不计为覆盖。
+
+[本次完整 make check 输出](377-loader-layout-check-20261130.log) 保留全部诊断与 `COMMAND_RC=0`。
+日志 SHA-256：`6f4dbe4d34ba42ae7b27a3a70a4bc2fb6edba86ecae7eac9ceb29e4dfeececf2`。
