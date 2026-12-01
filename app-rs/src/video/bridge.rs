@@ -163,15 +163,6 @@ struct OutFormat {
     height: i32,
 }
 
-struct Frame {
-    y: Vec<u8>,
-    u: Vec<u8>,
-    v: Vec<u8>,
-    width: u32,
-    height: u32,
-    color: i32,
-}
-
 struct PendingFrame {
     pts_us: i64,
     nv12: Vec<u8>,
@@ -551,14 +542,20 @@ impl<'a> Session<'a> {
                     let pts = info.presentation_time_us;
                     let size = info.size;
                     let flags = info.flags;
-                    let rc = (self.api.release_output)(self.codec, i as usize, false);
-                    if rc != AMEDIA_OK {
-                        return Err(format!("releaseOutputBuffer({i}) rc={rc}"));
-                    }
+                    let offset = info.offset.max(0) as usize;
+                    // Copy first, release second. The documentation is explicit:
+                    // the buffer belongs to the codec again the moment
+                    // releaseOutputBuffer returns, and on this MTK codec that
+                    // means the next picture is already being written into it.
+                    // Releasing first is what produced torn frames, garbage and
+                    // horizontal stripes. fixed_ring.rs has always done it in
+                    // this order; this path had not.
                     if ptr.is_null() {
+                        let _ = (self.api.release_output)(self.codec, i as usize, false);
                         return Err(format!("getOutputBuffer({i}) returned null"));
                     }
                     let Some(out) = self.out.as_ref() else {
+                        let _ = (self.api.release_output)(self.codec, i as usize, false);
                         return Err(format!("frame {i} arrived before output format"));
                     };
                     self.stats.0 += 1;
@@ -568,22 +565,28 @@ impl<'a> Session<'a> {
                             files,
                             &format!("video|bridge|cpu-config|flags=0x{flags:x} size={size}"),
                         );
+                        let rc = (self.api.release_output)(self.codec, i as usize, false);
+                        if rc != AMEDIA_OK {
+                            return Err(format!("releaseOutputBuffer({i}) rc={rc}"));
+                        }
                         continue;
                     }
-                    let frame = repack_i420(out, ptr as *const u8, capacity)?;
-                    let mut nv12 = frame.y;
-                    let chroma = frame.u.len();
-                    let mut uv = Vec::with_capacity(2 * chroma);
-                    for index in 0..chroma {
-                        uv.push(frame.u[index]);
-                        uv.push(frame.v[index]);
+                    if offset >= capacity {
+                        let _ = (self.api.release_output)(self.codec, i as usize, false);
+                        return Err(format!(
+                            "output buffer offset {offset} outside capacity {capacity}"
+                        ));
                     }
-                    nv12.extend_from_slice(&uv);
+                    let frame = repack_i420(out, ptr.add(offset), capacity - offset)?;
+                    let rc = (self.api.release_output)(self.codec, i as usize, false);
+                    if rc != AMEDIA_OK {
+                        return Err(format!("releaseOutputBuffer({i}) rc={rc}"));
+                    }
                     self.pending.push_back(PendingFrame {
                         pts_us: pts,
-                        nv12,
-                        width: frame.width,
-                        height: frame.height,
+                        nv12: frame,
+                        width: out.width as u32,
+                        height: out.height as u32,
                     });
                 }
                 other => return Err(format!("dequeueOutputBuffer unexpected={other}")),
@@ -609,6 +612,22 @@ impl<'a> Session<'a> {
             }
             if Instant::now() >= deadline {
                 return Ok(None);
+            }
+            // Holding a picture nobody asked for only delays the one the guest is
+            // actually waiting for: with High profile the decoder emits pictures
+            // out of input order, so the wanted PTS can sit behind a full queue
+            // and never arrive. Drop the oldest unclaimed picture instead.
+            if pts_us >= 0 && self.pending.len() >= PENDING_MAX {
+                if let Some(dropped) = self.pending.pop_front() {
+                    sequence_log(
+                        files,
+                        &format!(
+                            "video|bridge|evict|pts={}|wanted={pts_us}|pending={}",
+                            dropped.pts_us,
+                            self.pending.len()
+                        ),
+                    );
+                }
             }
             // Short slices, not one 50 ms block: the picture is usually a few
             // milliseconds away, and a 50 ms block quantises every frame to
@@ -737,7 +756,13 @@ impl Drop for Session<'_> {
 /// MTK pads to macroblock multiples (1920x1088 for a 1920x1080 stream), so the
 /// guest would otherwise inherit the padding. Only the two planar families the
 /// NDK actually returns are handled; anything else is an error, not a guess.
-fn repack_i420(out: &OutFormat, base: *const u8, capacity: usize) -> Result<Frame, String> {
+/// Turn one decoder output buffer straight into the NV12 the guest expects.
+///
+/// The previous version built I420, split it into U and V vectors and then
+/// interleaved them again byte by byte, which is three passes and an allocation
+/// per plane for every frame. Both layouts this codec can hand back are copied
+/// row by row here instead, and the interleaved case is a plain row copy.
+fn repack_i420(out: &OutFormat, base: *const u8, capacity: usize) -> Result<Vec<u8>, String> {
     let width = out.width.max(1) as usize;
     let height = out.height.max(1) as usize;
     let stride = out.stride.max(1) as usize;
@@ -745,11 +770,27 @@ fn repack_i420(out: &OutFormat, base: *const u8, capacity: usize) -> Result<Fram
     let chroma_w = width.div_ceil(2);
     let chroma_h = height.div_ceil(2);
     let luma_bytes = stride * slice;
+    let mut nv12 = vec![0u8; width * height + chroma_w * chroma_h * 2];
 
-    let mut y = vec![0u8; width * height];
-    let (u, v) = match out.color {
+    for row in 0..height {
+        if (row + 1) * stride > capacity {
+            return Err(format!(
+                "luma row {row} past capacity {capacity} stride {stride} slice {slice}"
+            ));
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                base.add(row * stride),
+                nv12.as_mut_ptr().add(row * width),
+                width,
+            );
+        }
+    }
+
+    let uv_out = width * height;
+    match out.color {
         19 => {
-            // COLOR_FormatYUV420Planar: three separate planes.
+            // COLOR_FormatYUV420Planar: three separate planes, de-interleave by hand.
             let chroma_stride = (stride / 2).max(chroma_w);
             let chroma_slice = (slice / 2).max(chroma_h);
             let chroma_bytes = chroma_stride * chroma_slice;
@@ -761,29 +802,20 @@ fn repack_i420(out: &OutFormat, base: *const u8, capacity: usize) -> Result<Fram
             }
             let u_src = unsafe { base.add(luma_bytes) };
             let v_src = unsafe { u_src.add(chroma_bytes) };
-            let mut u = vec![0u8; chroma_w * chroma_h];
-            let mut v = vec![0u8; chroma_w * chroma_h];
             for row in 0..chroma_h {
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        u_src.add(row * chroma_stride),
-                        u.as_mut_ptr().add(row * chroma_w),
-                        chroma_w,
-                    );
-                    core::ptr::copy_nonoverlapping(
-                        v_src.add(row * chroma_stride),
-                        v.as_mut_ptr().add(row * chroma_w),
-                        chroma_w,
-                    );
+                for col in 0..chroma_w {
+                    unsafe {
+                        let pair = nv12.as_mut_ptr().add(uv_out + row * chroma_w * 2 + col * 2);
+                        *pair = *u_src.add(row * chroma_stride + col);
+                        *pair.add(1) = *v_src.add(row * chroma_stride + col);
+                    }
                 }
             }
-            (u, v)
         }
         21 => {
-            // COLOR_FormatYUV420SemiPlanar: interleaved UV.
+            // COLOR_FormatYUV420SemiPlanar: UV is already interleaved, row copy.
             let chroma_stride = stride.max(2 * chroma_w);
-            let chroma_slice = (slice / 2).max(chroma_h);
-            let chroma_bytes = chroma_stride * chroma_slice;
+            let chroma_bytes = chroma_stride * chroma_h;
             if capacity < luma_bytes + chroma_bytes {
                 return Err(format!(
                     "NV12 output too small: cap={capacity} need={}",
@@ -791,42 +823,23 @@ fn repack_i420(out: &OutFormat, base: *const u8, capacity: usize) -> Result<Fram
                 ));
             }
             let uv_src = unsafe { base.add(luma_bytes) };
-            let mut u = vec![0u8; chroma_w * chroma_h];
-            let mut v = vec![0u8; chroma_w * chroma_h];
             for row in 0..chroma_h {
-                for col in 0..chroma_w {
-                    let pair = unsafe { uv_src.add(row * chroma_stride + col * 2) };
-                    u[row * chroma_w + col] = unsafe { *pair };
-                    v[row * chroma_w + col] = unsafe { *pair.add(1) };
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        uv_src.add(row * chroma_stride),
+                        nv12.as_mut_ptr().add(uv_out + row * chroma_w * 2),
+                        chroma_w * 2,
+                    );
                 }
             }
-            (u, v)
         }
         other => {
             return Err(format!(
                 "unsupported decoder output color-format {other}; refusing to fabricate pixels"
             ))
         }
-    };
-
-    for row in 0..height {
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                base.add(row * stride),
-                y.as_mut_ptr().add(row * width),
-                width,
-            );
-        }
     }
-
-    Ok(Frame {
-        y,
-        u,
-        v,
-        width: width as u32,
-        height: height as u32,
-        color: out.color,
-    })
+    Ok(nv12)
 }
 
 unsafe fn handle_client(files: &Path, api: &Api, mut stream: UnixStream) {
@@ -920,9 +933,7 @@ unsafe fn handle_client(files: &Path, api: &Api, mut stream: UnixStream) {
                     // decode side (which shares the client lock) can keep
                     // feeding the codec. `wait_ms` is bounded by FRAME_WAIT.
                     let cap = FRAME_WAIT.as_millis() as i64;
-                    let wait_ms = parse_i64(&fields, "wait_ms")
-                        .unwrap_or(cap)
-                        .clamp(1, cap);
+                    let wait_ms = parse_i64(&fields, "wait_ms").unwrap_or(cap).clamp(1, cap);
                     let deadline = Instant::now() + Duration::from_millis(wait_ms as u64);
                     match active.take_frame(files, pts, deadline) {
                         Ok(Some(frame)) => {

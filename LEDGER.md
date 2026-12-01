@@ -5,11 +5,14 @@
 >
 > 铁律：勾必须有证据编号（evidence 或门禁汇总行）；没证据写 ⬜；没硬件写 ❓；宿主侧写 ⛔。
 > 编译通过不算运行通过，静态检查不算真机验证。
+>
+> **2026-11-30 更新**：天玑 WD 收口（HuskWD `0.1.8`）、H63 关闭、加载器布局推导与 PR #2 并入 §8；
+> 统计口径改为按 §7–§22 表格逐行计数。
 
 ## 0 · 一页结论
 
-- 本账 **217 条**：✅ 111 条有证据 · 🟡 35 条部分 · ⬜ 59 条未做或无证据 · ⛔ 6 条外部阻塞 · ❓ 6 条 UNKNOWN。
-- 缺陷历史 118 条：103 条已修或已验证（96 FIXED + 5 VERIFIED + 1 CLOSED + H59 权限侧），11 条 OPEN，1 条进行中（H63 Wayland 呈现链：高通已交付、天玑待做，见 §22），2 条 OUT-OF-SCOPE，1 条被纠正。
+- 本账 **214 行**（2026-11-30 逐行统计）：✅ 108 行有证据 · 🟡 30 行部分 · ⬜ 65 行未做或无证据 · ⛔ 8 行外部阻塞 · ❓ 3 行 UNKNOWN。
+- 缺陷历史 118 条：**104 条已修或已验证**（96 FIXED + 5 VERIFIED + 1 CLOSED + H59 权限侧 + H63 WD 呈现链两端收口），11 条 OPEN，2 条 OUT-OF-SCOPE，1 条被纠正。
 - 三份旧账对不上：TODO 里 168 个空框、ledger 里 118 条，同一件事两边状态不同；你登记的原文 483 行 / 231 框，仓库里只有 346 行 / 218 框。
 - 三个最大的真缺口：
   1. **性能与交互从未按目标测**：冷热各 5 次、p95、交互帧时间、20 次循环全空（§11）。
@@ -54,7 +57,8 @@
 | 0.0.38 长稳 | ✅ | 2026-11-29 真机：会话连续跑 30 分钟以上无崩、无闪屏、输入正常。这是观察口径，没跑 600 s 脚本化采样 |
 | 0.0.38 真机门禁（包名切换后） | ✅ | 2026-11-29 真机验收：WD 桌面完整上屏、鼠标全套、键盘、直接触摸、剪贴板双向、双指三指手势、长稳 60 fps（HuskWD `0.1.7-qcom`） |
 | 0.0.39 开版 | 🟡 待发布 | 目标：天玑 WD 跑通 + 两芯片共同欠账补完，一次发完整包。待办见 §20 |
-| 真机在线 | ✅ | `adb devices` → `3B6585005LE00000` |
+| HuskWD 0.1.8（一份发布页、两个资产） | ✅ | tag `v0.1.8`；`-qcom` 与 `-mtk` 同链不同驱动。天玑首帧/输入/XWD/剪贴板/长稳见 HuskWD evidence 378–380 |
+| 真机在线 | ✅ | 2026-11-30 `adb devices` → `UKHMMB8PYTGECMNV` 天玑 RMX3357（高通 `3B6585005LE00000` 上轮验收后已拔线） |
 
 最近一次真机门禁（0.0.37 包，evidence 367 §5）：
 `RUNTIME_IDENTITY 12/0`、`ICD_CANONICAL 15/0`、`READBACK_AUDIT 19/0`、`GPU_GLOBAL_AUDIT 3/0`、`A-hw 15/0`。
@@ -108,6 +112,8 @@
 | 项 | 状态 | 证据 |
 |---|---|---|
 | `make loader` 可复现 | ✅ | `make check` 内含复现断言；`f2fe07f8…` / 1,263,104 B |
+| 加载器布局从输入 ELF 推导（PR #2） | ✅ | husk evidence 381：16 字节指纹定位 `_dl_init`、扫描唯一 `bl` 调用点、`f_base`/`v_base` 按文件长度与末段 vaddr 算；嵌入后清零 `PT_GNU_PROPERTY`；新增 `ld-resolute2604-ld.so` 输入与 `loader-for-distro.sh`；CI 独立 `loader` 作业，两份输入各编两次比字节 |
+| 推导版 loader 交付资产零变化 | ✅ | 与 `ced45de` 构建、App 内 `assets/husk/arm64-v8a/libld.so`、手机 `files/linux/husk/libld.so` 字节一致：`0c55ff38…`，1,263,104 B |
 | `make check`（NDK 28.2.13676358） | ✅ | EXIT=0；398 个 md / 0 断链；PanVK 审计 PASS |
 | `cargo test -p gpu-env` | ✅ | 含在 `make check` |
 | `audit-panvk-bundle.sh` | ✅ | PASS（`47d11cd2…` / `5e063247…`） |
@@ -242,7 +248,7 @@
 | 权限拒绝时错误明确 | ✅ | H33 / P20 |
 | 权限恢复后能重开 | ✅ | H33 |
 | 不能只在 ADB 手动授权下通过 | ✅ | H59 权限侧（debug manifest + `-g` 授权流程） |
-| 桌面预览帧率可用 | ⬜ | H60：逐帧刷新，未量化 |
+| 桌面预览帧率可用 | 🟡 已改，待看手感 | 2026-11-30 修 H60：预览尺寸钉到 `1280x720` 上限、`AE_TARGET_FPS_RANGE=[30,30]` 写入请求 rc=0、ImageReader 缓冲 3→6、取帧改 `acquireLatestImage` 只发最新帧、NV12 交错 UV 走整块拷贝。真机实测 Camera2→NV12 28.94 fps / 720p，`camera.sock` 全链 30 帧 ts 跨度 1002.6 ms = 28.93 fps（husk evidence 382）。Snapshot 里的观感未验 |
 
 ### 13.2 音频（7）
 
@@ -265,7 +271,7 @@
 | 1080p30 | 🟡 | 自有路径 ✅；VA-API 1080p 12–25 帧后卡（H61） |
 | 十分钟长稳 | 🟡 | 自有路径 600 s 通过；VA 路径未达 |
 | 音视频同步 | ⬜ | 未测 |
-| 解码帧交给桌面 | 🟡 | totem 出画；彩色条问题待查（用户 11-28 现场） |
+| 解码帧交给桌面 | 🟡 已改，运行未验 | 乱码与横向条纹定位到 CPU 回读路径：原实现先 `releaseOutputBuffer` 再读指针，且忽略 `info.offset`，等于读一块 codec 已经在重写的内存。2026-11-30 已改为先拷后放并补 offset，evidence 383；totem 实看未验 |
 | 播放器兼容性 | 🟡 | 只验 totem 一条 |
 
 ### 13.4 传感器与定位（9）
@@ -317,7 +323,7 @@
 | CI 检查整个 workspace | ✅ | `ci.yml` `check` job，`--workspace` |
 | CI 跑全部可运行单测 | ✅ | `test` job |
 | CI 编译 Android Rust | ✅ | `android` job |
-| CI 构建 APK | 🟡 | `apk` job 已定义（`ci.yml:151`）；**Actions 从未实跑**（token 缺 `workflow` 权限） |
+| CI 不再构建 APK（已转反向断言） | ✅ | `app/` Gradle 壳与 `apk` job 均已删；`tools/ci/audit-runtime-package.sh:58` 对 `app/app/build.gradle.kts` 反向断言，再出现即 FAIL。装机包由主应用打包，本仓库不产 APK |
 | CI 查资产边界 / shell 语法 / 断链 / 版本 / 包 SHA / PanVK | 🟡 | `scripts` job + `docs` job 已定义（`ci.yml:205 / 235`）；同上未实跑 |
 | 每个修复配负向测试 | ✅ | 18 反向控制 / 25 负向 / H57 `blit-green` |
 | `make check`、`make test`、CI 覆盖一致 | ✅ | EXIT=0 |
@@ -393,26 +399,28 @@
 
 | 项 | 状态 | 归属 |
 |---|---|---|
-| 相机桌面预览帧率（逐帧刷新） | ⬜ 0.0.39 | H60，两芯片共同 |
-| 标准 VA-API 1080p / High profile 停摆 | ⬜ 0.0.39 | H61，两芯片共同 |
-| VA 资产进 dist 与 App assets（`husk_drv_video.so` / `libgstvaapi.so` / `vainfo`） | ⬜ 0.0.39 | H62，随 H61，两芯片共同 |
+| 相机桌面预览帧率（逐帧刷新） | 🟡 已改，待看手感 | H60 已在 2026-11-30 处理：720p 上限 + AE 30fps 钉死 + 6 缓冲 + 只取最新帧 + UV 整块拷贝，实测 28.93 fps。Snapshot 观感与高通端复测未做 |
+| 标准 VA-API 1080p / High profile 停摆 | 🟡 呈现侧已收口，解码侧未走 | H61。2026-11-30：1080p60 High profile 播三遍不黑屏、无残留（HuskWD W31 + evidence 381），但那条链是 libav 软解，VA-API 解码路径本轮没跑 |
+| VA 资产进 dist 与 App assets（`husk_drv_video.so` / `libgstvaapi.so` / `vainfo`） | ⬜ 0.0.39 | H62，随 H61。只有走 VA 硬解才需要；软解路线不需要 |
 | 宿主 `audio-out.sock` 缺失，音频只算半通 | ⬜ 0.0.39 | 两芯片共同 |
 | 音视频同步 | ⬜ 0.0.39 | 从未测过 |
-| 天玑 WD 跑通：设备内编 mutter 46.2 + WD 补丁、换库、起桌面、对齐输入 | ⬜ 0.0.39 | H63，构建环境实测可编，库未替换 |
 | 门禁 A 在 0.0.38 树上重跑 | ⬜ 0.0.39 | 现在还是 11-24 旧树 36/0 |
 | 重复启动 20 次不进安全模式 | ⬜ 0.0.39 | 只跑到 10 次 |
-| 长稳脚本化采样 600 s 以上并留量化数字 | ⬜ 0.0.39 | 0.0.38 只有 30 分钟观察口径，没采样 |
+| 长稳脚本化采样 600 s 以上并留量化数字 | 🟡 | 观察口径已过：0.0.38 连续 30+ 分钟无崩，天玑 HuskWD evidence 380 §5 记 30 分钟 + 60.69 fps。仍缺脚本化 p95 与掉帧计数 |
 | rootfs 主体走全新装机端到端 | ⬜ 0.0.39 | 0.0.38 的 rootfs 是现树导出，没走装机流程 |
 | 只换加载器的 0.0.38 → 完整包 0.0.39 升级路径 | ⬜ 0.0.39 | 没实测 |
 | GTK4 `GSK_RENDERER` 当前值复核 | ⬜ 0.0.39 | evidence 186 是旧值 |
-| Wayland(WD) 呈现链：天玑端 | 🟡 高通已交付 | HuskWD `0.1.7-qcom` 已发布并真机验收；天玑待 0.0.39（H63 / §22） |
 | 软键盘删除键一次删两个字：`WdIme.sendKeyEvent` 不看 action，一次按键发两对 down/up | ⬜ 0.0.39 | 主仓库 `WdIme.kt:113`，上游 `SystemIME.java:293` 是按 action 分的；后端 `pressed_keys` 去重只丢连续同态，中间夹 up 拦不住。只在 App 侧改，运行时无需动 |
 | 指针加速曲线 / 手感 | ⛔ 不在 Husk | 归 WD 侧，按当前决定下次再弄 |
+| 视频播放黑屏 / 冻结 / 指针残影 | ✅ | 2026-11-30 收口：HuskWD W31，在飞帧 1500 ms 无 ack 主动丢会话重连；天玑真机 1080p60 连播三遍不黑屏、播放器关掉后画面逐张一致（evidence 381）。同源改动高通共用，高通机未复测 |
+| 浏览器内视频（B 站一类） | ⬜ 0.0.39 | 只有 Chrome 起到 ToS 界面，页面未加载完就中止，无数据（evidence 381 §6） |
 
-以下两项已在 0.0.38 收口，不再进 0.0.39：
+以下四项已收口，不再进 0.0.39：
 
 | 项 | 结果 |
 |---|---|
+| 天玑 WD 跑通（设备内编 mutter 46.2 + WD 补丁、换库、起桌面、对齐输入） | ✅ HuskWD `0.1.8`：evidence 378 首帧上屏 + DEVICE 合成；379 Xwayland 活、指针可达右缘、点击/双击/右键成立；380 剪贴板双向、30 min 无崩。GPU 链 zink→PanVK→kbase，60.69 fps |
+| Wayland(WD) 呈现链：天玑端 | ✅ 两端都交付：高通 `0.1.7-qcom`、天玑 `0.1.8`，同一 tag 同一发布页，两个资产 `-qcom` / `-mtk`（H63 / §22） |
 | Xwayland 接入 | ✅ `accept`→`accept4`，真机 xterm 正常 |
 | 0.0.37 发布前提：PanVK/Zink + 19 项 readback 全绿 | ✅ 19/0 |
 
@@ -443,8 +451,9 @@
 | 归属 | 内容 |
 |---|---|
 | GPU 驱动侧 | 源码构建 Turnip（`vendor/turnip/`、evidence 371）、按芯片补丁入口 `CHIP_PATCHES`、**H67**（A825 GMEM 路径 → `TU_DEBUG=sysmem`，evidence 376） |
-| 上屏状态（结论口径） | 高通端 WD 桌面已真机跑通：2362×1080 完整上屏、动效在 GPU 上；**用户 2026-11-29 验收：动效流畅、应用秒开**。天玑侧 WD 未开始 |
-| 天玑构建环境 | 2026-11-29 实测：设备内可编 mutter 46.2 + WD 补丁，634/634 通过，产物 3,701,976 B；**库未替换、桌面未起 NOT VERIFIED**。详见 HuskWD `docs/design/wd-mtk-track-20261129.md` |
+| 上屏状态（结论口径） | **两端都跑通**。高通 2362×1080 完整上屏、动效在 GPU 上，**用户 2026-11-29 验收：动效流畅、应用秒开**。天玑 2400×1080 首帧上屏、DEVICE 合成、指针可达右缘、Xwayland 接 X11 应用、剪贴板双向、30 min 无崩、60.69 fps（HuskWD evidence 378–380） |
+| 天玑构建环境与库 | 2026-11-29 设备内原生 aarch64 编 mutter 46.2 + WD 补丁，634/634 通过，产物 3,701,976 B。2026-11-30 按高通同法交付五个 `.so`（APK `assets/husk/mutter-wd/`，逐个 sha256 校验）并起桌面。详见 HuskWD `docs/design/wd-mtk-track-20261129.md` |
+| 天玑 GPU 路线候选 | 2026-11-30 用户提供第三方调研（USER_STATED，我方未 clone/未读源码/未实测）：候选为 PanVK+zink、原厂 Mali Vulkan+自制 WSI、libhybris+原厂 EGL（需 root）。**结论：路线不换，先跑通现网 PanVK 基线**。详见 HuskWD `docs/design/wd-mtk-track-20261129.md` §8 |
 | 结论口径 | H63（X11 → WD 迁移）在本仓库只记状态，细节指向 HuskWD |
 
 
@@ -568,10 +577,10 @@
 | H57 | 应用盘缩略图黑楔子（桌面开 GPU 加速才出现）：PanVK 的 vkCmdBlitI… | FIXED | evidence 365 §1–2：clearonly 清… |
 | H58 | 三条门禁脚本自己制造假失败：20-tree-integrity 的 DING 判据只认… | FIXED | evidence 366 §7：装着已修 DING 的树被… |
 | H59 | 硬件门禁 A-hw 在测试宿主上是“权限 + 桥”两件缺失，而此前只记成“没授权”：宿… | 权限侧 FIXED | evidence 366 §9：仅加 debug 变体的 … |
-| H60 | 相机预览能出画面，但**逐帧刷新、帧率极低**，桌面里不可用 | OPEN | 用户现场反馈（2026-11-28）：预览可见但一帧一帧跳… |
-| H61 | 标准 VA-API 视频路径（gst-vaapi → vaapih264dec → b… | OPEN | evidence 367-video-va-ab-2026… |
+| H60 | 相机预览能出画面，但**逐帧刷新、帧率极低**，桌面里不可用 | FIXED（观感待看） | 2026-11-30：根因是链上五个叠加项——1920×1080 每帧 3.1 MB、AE 没钉帧率导致弱光掉到十几帧、ImageReader 只有 3 个缓冲、取帧回放缓冲里的旧帧、NV12 的 UV 逐字节重建。改后实测 Camera2→NV12 28.94 fps、camera.sock 28.93 fps（husk evidence 382）；Snapshot 手感未验 |
+| H61 | 标准 VA-API 视频路径（gst-vaapi → vaapih264dec → bridge → MediaCodec）在 High profile 与 1080p 上停摆 | 🟡 已改，运行未验 | 2026-11-30 修掉 CPU 回读路径三处缺陷：读后释放、忽略 `info.offset`、双遍全帧拷贝；并让队列满时丢弃无人认领的帧解 PTS 死等。装机后 `video|bridge|LISTEN` 正常、无崩溃。1080p High 的帧率与画面未验，旧 A/B 见 evidence 367-video-va-ab；本次改动见 evidence 383 |
 | H62 | VA 相关资产只在设备 rootfs 里，**没进 dist tar、也没进 App … | OPEN | 2026-11-28 核对：dist/husk-arm64… |
-| H63 | X11 → WD 迁移（换掉 X11 合成/呈现链路）：高通端已可用，天玑端待做 | IN PROGRESS | evidence 373/374/376；高通 WD 桌面真机可用（dock/顶栏/窗口/鼠标/键盘/直接触摸） |
+| H63 | X11 → WD 迁移（换掉 X11 合成/呈现链路）：两端都交付 | CLOSED | 高通 husk evidence 373/374/376 + HuskWD `0.1.7-qcom`；天玑 HuskWD evidence 378/379/380 + `0.1.8` |
 
 ## 附 · Adreno 桌面「块状错色 / 窗口不合成」与 Mali 修补差异（2026-11-28 实测）
 

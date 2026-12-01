@@ -37,6 +37,8 @@ const TAG_SENSOR_ORIENTATION: u32 = (14 << 16) + 14;
 const TAG_CONTROL_AE_MODE: u32 = (1 << 16) + 3;
 const TAG_CONTROL_MODE: u32 = (1 << 16) + 15;
 const TAG_CONTROL_AE_STATE: u32 = (1 << 16) + 31;
+const TAG_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES: u32 = (1 << 16) + 20;
+const TAG_CONTROL_AE_TARGET_FPS_RANGE: u32 = (1 << 16) + 5;
 const TAG_FLASH_MODE: u32 = (4 << 16) + 2;
 const TAG_SENSOR_EXPOSURE_TIME: u32 = 14 << 16;
 const TAG_SENSOR_FRAME_DURATION: u32 = (14 << 16) + 1;
@@ -252,6 +254,9 @@ struct CameraApi {
     // camera_status_t ACaptureRequest_setEntry_u8(request, tag, count, data)
     request_set_u8:
         Option<unsafe extern "C" fn(*mut ACaptureRequest, u32, u32, *const u8) -> CameraStatus>,
+    // camera_status_t ACaptureRequest_setEntry_i32(request, tag, count, data)
+    request_set_i32:
+        Option<unsafe extern "C" fn(*mut ACaptureRequest, u32, u32, *const i32) -> CameraStatus>,
     request_free: unsafe extern "C" fn(*mut ACaptureRequest),
     output_target_create:
         unsafe extern "C" fn(*mut ANativeWindow, *mut *mut ACameraOutputTarget) -> CameraStatus,
@@ -293,6 +298,8 @@ struct CameraApi {
     reader_get_window: unsafe extern "C" fn(*mut AImageReader, *mut *mut ANativeWindow) -> i32,
     reader_set_image_listener: unsafe extern "C" fn(*mut AImageReader, *mut ImageListener) -> i32,
     reader_acquire_next: unsafe extern "C" fn(*mut AImageReader, *mut *mut AImage) -> i32,
+    // AImageReader_acquireLatestImage drops every buffered image but the newest.
+    reader_acquire_latest: Option<unsafe extern "C" fn(*mut AImageReader, *mut *mut AImage) -> i32>,
     image_delete: unsafe extern "C" fn(*mut AImage),
     image_get_timestamp: unsafe extern "C" fn(*const AImage, *mut i64) -> i32,
     image_get_plane_data:
@@ -370,6 +377,9 @@ impl CameraApi {
                 .or_else(|_| symbol(camera_handle, c"ACaptureRequest_setEntry_uint8"))
                 .ok()
                 .map(|p| core::mem::transmute(p)),
+            request_set_i32: symbol(camera_handle, c"ACaptureRequest_setEntry_i32")
+                .ok()
+                .map(|p| core::mem::transmute(p)),
             request_free: core::mem::transmute(symbol(camera_handle, c"ACaptureRequest_free")?),
             output_target_create: core::mem::transmute(symbol(
                 camera_handle,
@@ -433,6 +443,9 @@ impl CameraApi {
                 media_handle,
                 c"AImageReader_acquireNextImage",
             )?),
+            reader_acquire_latest: symbol(media_handle, c"AImageReader_acquireLatestImage")
+                .ok()
+                .map(|p| core::mem::transmute(p)),
             image_delete: core::mem::transmute(symbol(media_handle, c"AImage_delete")?),
             image_get_timestamp: core::mem::transmute(symbol(
                 media_handle,
@@ -496,6 +509,14 @@ static ACTIVE_CAMERA_CLIENTS: AtomicUsize = AtomicUsize::new(0);
 static CAMERA_SESSION_OWNER: Mutex<()> = Mutex::new(());
 const MAX_CAMERA_CLIENTS: usize = 16;
 const CAMERA_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+/// In-flight ImageReader buffers. Fewer than six starves the pipeline: DQBUF is
+/// one synchronous transaction per frame, so a slow reader leaves every buffer
+/// occupied and Camera2 starts dropping images.
+const CAMERA_READER_MAX_IMAGES: i32 = 6;
+/// Preview pixel cap. 1080p NV12 is 3.1 MB per frame pushed through one
+/// synchronous socket round trip; 720p costs 1.4 MB and looks the same in a
+/// compositor window. Override with HUSK_CAMERA_MAX_PIXELS.
+const CAMERA_PREVIEW_MAX_PIXELS: i64 = 1280 * 720;
 const CAMERA_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 static STOP: AtomicBool = AtomicBool::new(false);
 static SESSION: AtomicPtr<ACameraCaptureSession> = AtomicPtr::new(core::ptr::null_mut());
@@ -753,11 +774,80 @@ unsafe fn yuv_sizes(api: &CameraApi, meta: *const ACameraMetadata) -> Vec<(i32, 
     out
 }
 
+/// AE target FPS ranges the device advertises, as (min, max) pairs.
+unsafe fn fps_ranges(api: &CameraApi, meta: *const ACameraMetadata) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let Some(e) = entry(api, meta, TAG_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) else {
+        return out;
+    };
+    if e.data.is_null() || e.count < 2 {
+        return out;
+    }
+    let data = e.data as *const i32;
+    for i in 0..(e.count as usize / 2) {
+        out.push((*data.add(i * 2), *data.add(i * 2 + 1)));
+    }
+    out
+}
+
+/// Smooth preview wants a fixed 30 fps range, otherwise AE stretches the
+/// exposure in low light and the sensor itself drops to 10–15 fps.
+/// Prefer [30,30]; else the [n,30] with the highest n; else the highest upper bound.
+fn pick_fps_range(ranges: &[(i32, i32)]) -> Option<(i32, i32)> {
+    if let Some(exact) = ranges
+        .iter()
+        .copied()
+        .find(|(lo, hi)| *lo == 30 && *hi == 30)
+    {
+        return Some(exact);
+    }
+    let best_with_30 = ranges
+        .iter()
+        .copied()
+        .filter(|(_, hi)| *hi == 30)
+        .max_by_key(|(lo, _)| *lo);
+    if best_with_30.is_some() {
+        return best_with_30;
+    }
+    ranges.iter().copied().max_by_key(|(_, hi)| *hi)
+}
+
+/// Keep the guest at a size the device offers and under `CAMERA_PREVIEW_MAX_PIXELS`.
+fn clamp_preview_size(sizes: &[(i32, i32)], want_w: i32, want_h: i32) -> (i32, i32) {
+    let cap = std::env::var("HUSK_CAMERA_MAX_PIXELS")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(CAMERA_PREVIEW_MAX_PIXELS);
+    let exact = sizes
+        .iter()
+        .copied()
+        .find(|(w, h)| *w == want_w && *h == want_h);
+    if let Some(size) = exact {
+        if (size.0 as i64) * (size.1 as i64) <= cap {
+            return size;
+        }
+    }
+    sizes
+        .iter()
+        .copied()
+        .filter(|(w, h)| (*w as i64) * (*h as i64) <= cap && *w <= want_w && *h <= want_h)
+        .max_by_key(|(w, h)| w * h)
+        .or_else(|| {
+            sizes
+                .iter()
+                .copied()
+                .filter(|(w, h)| (*w as i64) * (*h as i64) <= cap)
+                .max_by_key(|(w, h)| w * h)
+        })
+        .unwrap_or((640, 480))
+}
+
 struct CameraInfo {
     id: String,
     facing: u8,
     orientation: i32,
     sizes: Vec<(i32, i32)>,
+    fps: Option<(i32, i32)>,
 }
 
 unsafe fn enumerate(api: &CameraApi, manager: *mut ACameraManager) -> Vec<CameraInfo> {
@@ -789,6 +879,7 @@ unsafe fn enumerate(api: &CameraApi, manager: *mut ACameraManager) -> Vec<Camera
         let facing = lens_facing(api, meta).unwrap_or(2);
         let orient = orientation(api, meta).unwrap_or(-1);
         let sizes = yuv_sizes(api, meta);
+        let fps = pick_fps_range(&fps_ranges(api, meta));
         (api.metadata_free)(meta);
         let facing_name = match facing {
             LENS_FACING_BACK => "BACK",
@@ -810,6 +901,7 @@ unsafe fn enumerate(api: &CameraApi, manager: *mut ACameraManager) -> Vec<Camera
             facing,
             orientation: orient,
             sizes,
+            fps,
         });
     }
     (api.manager_delete_id_list)(list);
@@ -939,6 +1031,20 @@ unsafe fn to_nv12(
     out.clear();
     out.resize(y_bytes + uv_bytes, 0);
 
+    // Interleaved UV (the normal YUV_420_888 layout on every device we have
+    // seen): U and V share one plane, so the NV12 tail is already contiguous.
+    // Without this the tail is rebuilt byte by byte, about half the per-frame
+    // conversion cost at 720p.
+    if u_pixel == 2
+        && v_pixel == 2
+        && u_stride == width
+        && v_stride == width
+        && (v_ptr as usize) == (u_ptr as usize) + 1
+    {
+        core::ptr::copy_nonoverlapping(u_ptr, out.as_mut_ptr().add(y_bytes), uv_bytes);
+        return Ok((width, height));
+    }
+
     for row in 0..height as usize {
         let src = y_ptr.add(row * y_stride as usize);
         core::ptr::copy_nonoverlapping(
@@ -1015,6 +1121,8 @@ struct CameraSession {
     height: i32,
     seq: u64,
     last_acquire_rc: i32,
+    first_ts: i64,
+    latest_only: bool,
 }
 
 unsafe fn submit_repeating(
@@ -1038,12 +1146,19 @@ impl CameraSession {
         width: i32,
         height: i32,
         torch: bool,
+        fps: Option<(i32, i32)>,
     ) -> Result<Self, String> {
         CAMERA_API_FOR_CALLBACKS.store(api as *const CameraApi as *mut CameraApi, Ordering::SeqCst);
         let legacy_session = std::env::var_os("HUSK_CAMERA_LEGACY_SESSION").is_some();
         let looper = (api.looper_prepare)(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
         let mut reader: *mut AImageReader = core::ptr::null_mut();
-        let rc = (api.reader_new)(width, height, AIMAGE_FORMAT_YUV_420_888, 3, &mut reader);
+        let rc = (api.reader_new)(
+            width,
+            height,
+            AIMAGE_FORMAT_YUV_420_888,
+            CAMERA_READER_MAX_IMAGES,
+            &mut reader,
+        );
         if rc != AMEDIA_OK || reader.is_null() {
             return Err(format!("AImageReader_new({width}x{height}) rc={rc}"));
         }
@@ -1196,6 +1311,17 @@ impl CameraSession {
         crate::log(&format!(
             "camera|session|request_entries|control_mode_rc={set_mode_rc}|ae_mode_rc={set_ae_rc}|flash_mode_rc={set_flash_rc}|torch={torch}"
         ));
+        if let (Some(set_i32), Some((lo, hi))) = (api.request_set_i32, fps) {
+            if lo > 0 && hi >= lo {
+                let range = [lo, hi];
+                let rc = set_i32(request, TAG_CONTROL_AE_TARGET_FPS_RANGE, 2, range.as_ptr());
+                crate::log(&format!("camera|session|fps_range|lo={lo}|hi={hi}|rc={rc}"));
+            } else {
+                crate::log("camera|session|fps_range|invalid");
+            }
+        } else {
+            crate::log("camera|session|fps_range|skipped");
+        }
         let oneshot = std::env::var_os("HUSK_CAMERA_ONESHOT").is_some();
         let (repeat_rc, sequence) = if oneshot {
             let mut requests = [request];
@@ -1241,6 +1367,10 @@ impl CameraSession {
             height,
             seq: 0,
             last_acquire_rc: i32::MIN,
+            first_ts: 0,
+            // Always hand out the newest frame. Replaying buffered frames is what
+            // turns a slow consumer into permanent latency instead of a dropped frame.
+            latest_only: std::env::var_os("HUSK_CAMERA_BUFFERED_FRAMES").is_none(),
         })
     }
 
@@ -1260,7 +1390,10 @@ impl CameraSession {
             );
         }
         let mut image: *mut AImage = core::ptr::null_mut();
-        let rc = (api.reader_acquire_next)(self.reader, &mut image);
+        let rc = match (self.latest_only, api.reader_acquire_latest) {
+            (true, Some(latest)) => latest(self.reader, &mut image),
+            _ => (api.reader_acquire_next)(self.reader, &mut image),
+        };
         if rc != AMEDIA_OK || image.is_null() {
             if rc != self.last_acquire_rc {
                 crate::log(&format!(
@@ -1281,6 +1414,9 @@ impl CameraSession {
         (api.image_delete)(image);
         let (width, height) = result?;
         self.seq += 1;
+        if self.first_ts == 0 {
+            self.first_ts = ts;
+        }
         if self.seq == 1 || self.seq % 30 == 0 {
             let (min, max, mean) = stats(frame);
             let head = &frame[..frame.len().min(4096)];
@@ -1290,6 +1426,11 @@ impl CameraSession {
                 "camera|frame|ready|seq={}|{width}x{height}|ts={ts}|bytes={}|min={min}|max={max}|mean={mean:.2}|head_min={head_min}|head_max={head_max}|head_sum={head_sum}",
                 self.seq,
                 frame.len()
+            ));
+            let (now_fps, span_ms) = selftest_timing(self.seq as usize, self.first_ts, ts);
+            crate::log(&format!(
+                "camera|frame|fps|seq={}|fps={now_fps:.2}|span_ms={span_ms:.1}|latest_only={}",
+                self.seq, self.latest_only
             ));
         }
         Ok(Some((width, height, ts)))
@@ -1347,14 +1488,21 @@ unsafe fn run_selftest(
         .copied()
         .find(|(w, h)| *w <= 1280 && *h <= 720)
         .unwrap_or((640, 480));
-    let mut session =
-        match CameraSession::open(api, manager, &cam.id, want_w, want_h, selftest.torch) {
-            Ok(session) => session,
-            Err(e) => {
-                crate::log(&format!("camera|selftest|FAIL|{e}"));
-                return;
-            }
-        };
+    let mut session = match CameraSession::open(
+        api,
+        manager,
+        &cam.id,
+        want_w,
+        want_h,
+        selftest.torch,
+        cam.fps,
+    ) {
+        Ok(session) => session,
+        Err(e) => {
+            crate::log(&format!("camera|selftest|FAIL|{e}"));
+            return;
+        }
+    };
     let mut frame = Vec::new();
     let mut first_ts: i64 = 0;
     let mut last_ts: i64 = 0;
@@ -1596,20 +1744,9 @@ unsafe fn handle_client(
                     let _ = stream.write_all(b"ERR no_camera\n");
                     continue;
                 };
-                // Snap the request to a size the device actually offers.
-                let (w, h) = cam
-                    .sizes
-                    .iter()
-                    .copied()
-                    .find(|(w, h)| *w == want_w && *h == want_h)
-                    .or_else(|| {
-                        cam.sizes
-                            .iter()
-                            .copied()
-                            .find(|(w, h)| *w <= want_w && *h <= want_h)
-                    })
-                    .unwrap_or((640, 480));
-                match CameraSession::open(api, manager, &cam.id, w, h, false) {
+                // Snap to a size the device offers, capped at the preview budget.
+                let (w, h) = clamp_preview_size(&cam.sizes, want_w, want_h);
+                match CameraSession::open(api, manager, &cam.id, w, h, false, cam.fps) {
                     Ok(open) => {
                         let bytes = w * h * 3 / 2;
                         let reply =

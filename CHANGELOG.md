@@ -24,6 +24,23 @@
   改为「移交待办」，版本号保留在正文。生成器把 `###` 提升为正文标题，原标题被
   `test-release-notes.sh` 判成重复版本标题，`make check` 自 `e4c605b` 起一直红。
 
+- 2026-11-30：**相机预览不再一卡一卡**。链上五个叠加项一起改：预览尺寸钉到 `1280x720` 上限
+  （原来客人要 1920×1080，一帧 NV12 就是 3.1 MB）、把 `ACAMERA_CONTROL_AE_TARGET_FPS_RANGE`
+  写成 `[30,30]`（原来不设，弱光下曝光拉长、sensor 自己掉到十几帧）、ImageReader 缓冲由 3 提到 6、
+  取帧改 `AImageReader_acquireLatestImage` 只发最新帧而不是回放队列里的旧帧、U/V 交错时 NV12 尾部
+  改整块拷贝。真机实测 Camera2→NV12 `28.94 fps`，`camera.sock` 全链 30 帧时间戳跨度 1002.6 ms
+  即 `28.93 fps`；同一次安装后桌面完整。Snapshot 里的观感未验。证据
+  `docs/design/evidence/382-camera-preview-smoothness.md`。
+
+- 2026-11-30：**视频 CPU 回读路径修掉三处缺陷**。原先在 `getOutputBuffer` 之后立刻
+  `releaseOutputBuffer(false)` 再从指针读像素，而 release 之后这块内存归 codec、随时被下一帧
+  覆写，这正是撕裂、乱码和横向条纹的来源；同时没有加 `AMediaCodecBufferInfo.offset`，
+  非 0 时整帧错位；NV12 还多做了两遍全帧拷贝。现在先拷后放、带 offset、一次成型；
+  `take_frame` 在队列满且不含客人等待的 PTS 时丢弃队首无人认领的帧，解开 High profile
+  显示序与解码序不同导致的死等。已装机，`video|bridge|LISTEN` 正常、无崩溃；
+  **1080p High 的实际帧率与画面本轮未跑出来**，见 evidence 383。证据
+  `docs/design/evidence/383-video-cpu-path-fixes.md`。
+
 ## [0.0.38] - 2026-11-29
 
 ### 变更

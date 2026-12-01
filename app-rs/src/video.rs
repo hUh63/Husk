@@ -22,12 +22,22 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
+mod ahbsend;
 mod bridge;
 mod ebridge;
 mod fixed_ring;
 mod present;
 use std::ffi::{CStr, CString};
 use std::fs::OpenOptions;
+
+/// Active guest rootfs handed in by the standalone helper. The transport
+/// sockets live under `<rootfs>/run/husk`, and that tree is not always a direct
+/// child of the files dir, so the path the helper was started with wins.
+static ACTIVE_ROOTFS: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+pub(super) fn active_rootfs() -> Option<std::path::PathBuf> {
+    ACTIVE_ROOTFS.lock().ok().and_then(|slot| slot.clone())
+}
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
@@ -808,6 +818,15 @@ unsafe fn consume_image(sink: &mut ImageSink, files: &Path, tag: &str) -> Result
     } else {
         false
     };
+    // Zero-copy hand-off: only active when the guest has created
+    // run/husk/video-ahb.sock, so a session nobody is listening to is untouched.
+    let ahb_sent = ahbsend::export_if_enabled(files, &sink.api, buffer, &desc, timestamp_ns);
+    if tag == "probe" && (sink.seen <= 3 || sink.seen % 30 == 0) {
+        result(
+            files,
+            &format!("video|{tag}|ahbsend|n={}|ok={ahb_sent}", sink.seen),
+        );
+    }
     if !queued {
         (sink.api.image_delete)(image);
     }
@@ -1201,11 +1220,57 @@ pub fn start_once() {
     bridge::start();
 }
 
+fn serve_at(files: std::path::PathBuf) {
+    let mut last_marker = String::new();
+    let mut announced_wait = false;
+    loop {
+        let Some(relative) = marker_file(&files) else {
+            if !announced_wait {
+                crate::log(&format!(
+                    "video|probe|WAIT|{}",
+                    files.join("video-probe").display()
+                ));
+                announced_wait = true;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
+        if relative == last_marker {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        announced_wait = false;
+        let _ = std::fs::remove_file(files.join("video-probe.result"));
+        crate::log(&format!("video|probe|START|{relative}"));
+        let marker_value = relative.clone();
+        let (surface_mode, relative) = if let Some(rest) = relative.strip_prefix("surface:") {
+            (true, rest.to_string())
+        } else if let Some(rest) = relative.strip_prefix("bytebuffer:") {
+            (false, rest.to_string())
+        } else {
+            (false, relative)
+        };
+        let probe_files = files.clone();
+        let _ = std::panic::catch_unwind(move || unsafe {
+            probe_file(&probe_files, &relative, surface_mode)
+        });
+        last_marker = marker_value;
+    }
+}
+
 /// Start only the product decode bridge with explicit paths. This is the
-/// standalone-helper entry point: no ANativeActivity, no on-demand file probe.
+/// standalone-helper entry point: no ANativeActivity. The marker-gated file
+/// probe stays available for evidence runs; ordinary app starts never create
+/// its marker, so it stays idle.
 pub fn start_once_at(files: std::path::PathBuf, rootfs: std::path::PathBuf) {
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    bridge::start_at(files, rootfs);
+    if let Ok(mut slot) = ACTIVE_ROOTFS.lock() {
+        *slot = Some(rootfs.clone());
+    }
+    bridge::start_at(files.clone(), rootfs);
+    std::thread::spawn(move || {
+        let _ = std::panic::catch_unwind(|| serve_at(files));
+    });
 }
