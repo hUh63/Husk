@@ -410,6 +410,7 @@
 | rootfs 主体走全新装机端到端 | ⬜ 0.0.39 | 0.0.38 的 rootfs 是现树导出，没走装机流程 |
 | 只换加载器的 0.0.38 → 完整包 0.0.39 升级路径 | ⬜ 0.0.39 | 没实测 |
 | 加载器不读 rootfs 的 `ld.so.cache`：自带私有 `.so` 的应用必须软链进默认目录 | ✅ 0.0.39（2026-12-01 真机，evidence 389） | 两处根因一起修：①`ld-stage1.so` 的 `_dl_load_cache_lookup` 直接 `bl` 读 `/etc/ld.so.cache`，不是 GOT 槽、又在 `_dl_init` 之前，路径 shim 拦不到——现在嵌入期定位那条字面量改指 `nr_read_rootfs_cache`，从 `NR_ROOTFS` 打开 guest 缓存、把 `/` 开头的值加前缀重写进匿名映射；②`husk-ldconfig` 条目按字节序升序写，加载器二分查找要 `_dl_cache_libcmp` 降序——补排序。实测 `/opt/cachetest/hello` 在 `/` 与 `/tmp` 都出 `hello ct=7`，`CDLL("libctest.so")` 出 `dlopen ct=7`，Firefox 161 正常，缓存 1153 条。未动：默认目录软链仍会被当候选；`/opt/firefox` 未进 `ld.so.conf.d`，三个私有库仍靠软链 |
+| 办公软件 LibreOffice 打不开（`DeploymentException` / `X11 error`） | ✅ 0.0.39（2026-12-01 真机，evidence 390） | 两个运行时根因：①`realpath()` 对已带 rootfs 前缀的路径只剥前缀、不解析软链；②`dladdr()` 交出宿主路径和软链名，LO 拿它算 `$BRAND_BASE_DIR`，于是去找 `lib/aarch64-linux-gnu/unorc` 而真文件在 `program/`。shim 两处都修：realpath 走完整 chase；新增 `dladdr`/`dladdr1` 拦截，返回规范化后的 guest 路径。第三处是出装问题：rootfs 只装了 X11 的 `libvclplug_genlo.so`，`libreoffice-gtk3` 只被 `libreoffice-gnome` Recommends，离线清单已补。真机 Writer 起窗、GUI 正常；`soffice --version`、Firefox、apt、ldconfig 无回归 |
 | GTK4 `GSK_RENDERER` 当前值复核 | ⬜ 0.0.39 | evidence 186 是旧值 |
 | 软键盘删除键一次删两个字：`WdIme.sendKeyEvent` 不看 action，一次按键发两对 down/up | ⬜ 0.0.39 | 主仓库 `WdIme.kt:113`，上游 `SystemIME.java:293` 是按 action 分的；后端 `pressed_keys` 去重只丢连续同态，中间夹 up 拦不住。只在 App 侧改，运行时无需动 |
 | 指针加速曲线 / 手感 | ⛔ 不在 Husk | 归 WD 侧，按当前决定下次再弄 |

@@ -11281,21 +11281,37 @@ unsafe fn realpath_impl(path: *const CChar, out: *mut CChar, out_size: usize) ->
         return set_errno_ptr(EFAULT, core::ptr::null_mut());
     }
     let mut gp = [0u8; PATH_MAX];
-    let n = match abs_guest(path, &mut gp) {
+    let mut n = match abs_guest(path, &mut gp) {
         Some(n) => n,
         None => return set_errno_ptr(36, core::ptr::null_mut()),
     };
+    // A path that already sits under the root (what `dladdr`, /proc/self/fd and
+    // gcc hand us) is a real host path, and the last component of it can still
+    // be a symlink. It has to go through the same canonicalisation as a guest
+    // path: stripping the prefix alone is not realpath().
+    //
+    // Measured 2026-12-01 (evidence 390): LibreOffice resolves its `unorc`
+    // through `dladdr` + realpath(). dladdr reports the mapped *host* name,
+    // which for its `libuno_sal.so.3` is `usr/lib/aarch64-linux-gnu/libuno_sal.so.3`
+    // - a symlink into `program/`. Without resolution the answer stayed
+    // `.../lib/aarch64-linux-gnu/libuno_sal.so.3`, so it looked for
+    // `lib/aarch64-linux-gnu/unorc` and aborted with DeploymentException.
+    if under_root(&gp[..n]) {
+        let mut stripped = [0u8; PATH_MAX];
+        match guest_path_from_real(&gp[..n], stripped.as_mut_ptr(), PATH_MAX - 1) {
+            Some(l) => {
+                gp[..l].copy_from_slice(&stripped[..l]);
+                n = l;
+            }
+            None => return set_errno_ptr(36, core::ptr::null_mut()),
+        }
+    }
     let rfd = rootfd();
     let mut guest = [0u8; PATH_MAX];
     let gl: usize;
     if rfd < 0 || (pseudo_path(&gp[..n]) && passthrough(&gp[..n])) {
         guest[..n].copy_from_slice(&gp[..n]);
         gl = n;
-    } else if under_root(&gp[..n]) {
-        gl = match guest_path_from_real(&gp[..n], guest.as_mut_ptr(), PATH_MAX - 1) {
-            Some(l) => l,
-            None => return set_errno_ptr(36, core::ptr::null_mut()),
-        };
     } else if n == 1 {
         guest[0] = b'/';
         gl = 1;
@@ -11714,6 +11730,132 @@ pub unsafe extern "C" fn signal(sig: CInt, handler: usize) -> usize {
         return usize::MAX;
     }
     *(old.as_ptr() as *const u64) as usize
+}
+
+// ------------------------------------------------------------------ dladdr
+// glibc hands back `l_name`: the name the object was opened under. Here that is
+// a *host* path (`<rootfs>/usr/lib/...`), and for a library only reachable
+// through the multiarch symlink it is the symlink itself, not the file it
+// points at. A guest of its own would see neither.
+//
+// At least one program depends on the difference: LibreOffice derives its
+// `unorc` from the directory `dladdr()` reports for `libuno_sal.so.3`, so a
+// symlink path sent it looking for `lib/aarch64-linux-gnu/unorc` and it aborted
+// with `com::sun::star::uno::DeploymentException` before printing anything
+// (evidence 390). Answering with the canonical *guest* path is what stock glibc
+// does and what makes that lookup land in `program/`.
+#[repr(C)]
+pub struct DlInfo {
+    dli_fname: *const CChar,
+    dli_fbase: *mut core::ffi::c_void,
+    dli_sname: *const CChar,
+    dli_saddr: *mut core::ffi::c_void,
+}
+
+type DlAddrFn = unsafe extern "C" fn(*const core::ffi::c_void, *mut DlInfo) -> CInt;
+type DlAddr1Fn =
+    unsafe extern "C" fn(*const core::ffi::c_void, *mut DlInfo, *mut *mut core::ffi::c_void, CInt) -> CInt;
+
+static REAL_DLADDR: AtomicUsize = AtomicUsize::new(0);
+static REAL_DLADDR1: AtomicUsize = AtomicUsize::new(0);
+// The returned string has to outlive the call, and callers keep it around (LO
+// stores it in an OUString right away). A small ring of slots is enough: eight
+// live answers cover every real caller, and reuse only overwrites something
+// nobody has looked at in eight calls.
+static DLADDR_RING: AtomicUsize = AtomicUsize::new(0);
+static mut DLADDR_BUF: [[u8; PATH_MAX]; 8] = [[0; PATH_MAX]; 8];
+
+unsafe fn real_dladdr_addr(real1: bool) -> usize {
+    let cache = if real1 { &REAL_DLADDR1 } else { &REAL_DLADDR };
+    let v = cache.load(Ordering::Acquire);
+    if v != 0 {
+        return v;
+    }
+    let m = crate::boot::nr_get_main_map();
+    let a = if real1 {
+        crate::boot::nr_resolve_name_skip(m, b"dladdr1\0".as_ptr() as usize, 7, dladdr1 as usize)
+    } else {
+        crate::boot::nr_resolve_name_skip(m, b"dladdr\0".as_ptr() as usize, 6, dladdr as usize)
+    };
+    if a != 0 {
+        cache.store(a, Ordering::Release);
+    }
+    a
+}
+
+/// Rewrite `dli_fname` in place (the struct, not the string) into a canonical
+/// guest path. Anything that is not under the root, or that cannot be
+/// canonicalised, is left exactly as libc reported it.
+unsafe fn fix_dli_fname(info: *mut DlInfo) {
+    if info.is_null() {
+        return;
+    }
+    let p = (*info).dli_fname;
+    if p.is_null() {
+        return;
+    }
+    let name = bytes(p);
+    if !under_root(name) {
+        return;
+    }
+    let mut g = [0u8; PATH_MAX];
+    let gl = match guest_path_from_real(name, g.as_mut_ptr(), PATH_MAX - 2) {
+        Some(l) => l,
+        None => return,
+    };
+    g[gl] = 0;
+    let mut rp = [0u8; PATH_MAX];
+    let ok = realpath_impl(g.as_ptr() as *const CChar, rp.as_mut_ptr() as *mut CChar, PATH_MAX);
+    if ok.is_null() {
+        // Not resolvable (deleted file, /proc magic). Fall back to the plain
+        // prefix strip, which is still better than a host path.
+        let i = DLADDR_RING.fetch_add(1, Ordering::Relaxed) % DLADDR_BUF.len();
+        let slot = &mut (*core::ptr::addr_of_mut!(DLADDR_BUF))[i];
+        slot[..gl].copy_from_slice(&g[..gl]);
+        slot[gl] = 0;
+        (*info).dli_fname = slot.as_ptr() as *const CChar;
+        return;
+    }
+    let rl = bytes(rp.as_ptr() as *const CChar).len();
+    let i = DLADDR_RING.fetch_add(1, Ordering::Relaxed) % DLADDR_BUF.len();
+    let slot = &mut (*core::ptr::addr_of_mut!(DLADDR_BUF))[i];
+    let n = rl.min(PATH_MAX - 1);
+    slot[..n].copy_from_slice(&rp[..n]);
+    slot[n] = 0;
+    (*info).dli_fname = slot.as_ptr() as *const CChar;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dladdr(addr: *const core::ffi::c_void, info: *mut DlInfo) -> CInt {
+    let a = real_dladdr_addr(false);
+    if a == 0 {
+        return 0;
+    }
+    let f: DlAddrFn = core::mem::transmute(a);
+    let r = f(addr, info);
+    if r != 0 {
+        fix_dli_fname(info);
+    }
+    r
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dladdr1(
+    addr: *const core::ffi::c_void,
+    info: *mut DlInfo,
+    extra: *mut *mut core::ffi::c_void,
+    flags: CInt,
+) -> CInt {
+    let a = real_dladdr_addr(true);
+    if a == 0 {
+        return 0;
+    }
+    let f: DlAddr1Fn = core::mem::transmute(a);
+    let r = f(addr, info, extra, flags);
+    if r != 0 {
+        fix_dli_fname(info);
+    }
+    r
 }
 
 // ------------------------------------------------------------ signalling
