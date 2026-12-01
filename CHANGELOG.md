@@ -7,7 +7,7 @@
 **每条结论都带证据编号**，原始输出在 `docs/design/evidence/`。0.0.1 之前的工程日记（36 条，
 按时间顺序）在 [`docs/design/DEVLOG.md`](docs/design/DEVLOG.md)。
 
-## [未发布]
+## [0.0.39] - 2026-12-01
 
 ### 变更
 
@@ -1877,6 +1877,8 @@ GTK 应用都走同一套 Mali/PanVK 设备运行时”。
 - 传感器、GPS、USB、蓝牙、NFC、指纹、硬件视频解码、WSI：未开始。
 - 随附 rootfs 里没有浏览器包；Termux 不是支持的环境。
 
+[0.0.39]: https://github.com/xishanp/Husk/releases/tag/v0.0.39
+[0.0.38]: https://github.com/xishanp/Husk/releases/tag/v0.0.38
 [0.0.37]: https://github.com/xishanp/Husk/releases/tag/v0.0.37
 [0.0.36]: https://github.com/xishanp/Husk/releases/tag/v0.0.36
 [0.0.35]: https://github.com/xishanp/Husk/releases/tag/v0.0.35

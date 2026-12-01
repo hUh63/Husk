@@ -305,10 +305,20 @@ docs/design/evidence/    每个结论对应的设备原始输出
 
 ## 当前状态
 
-仓库已发布 `0.0.38`（2026-11-29）。最近一轮完整设备门禁来自 `0.0.38` 批次，
-运行身份、GPU、桌面崩溃修复、安装器和发行包都已留证；`0.0.38` 周期内又落了两件事：
-**高通端 WD 桌面上屏跑通**（验收动效流畅、应用秒开，实现与记账在 HuskWD）和
-**H67 Adreno 825 GMEM 补丁**。相机预览和标准 VA-API 1080p 仍是 FAIL，登记在 0.0.39 待办里。
+仓库已发布 `0.0.39`（2026-12-01）。这一版的主线是**把运行时的两处「一直静默失效」修掉**，
+再让两端桌面各自跑完自己的验收：
+
+- **加载器开始读 guest 自己的 `/etc/ld.so.cache`**（此前一直在写、一直没人读）。两处根因一起修：
+  `_dl_load_cache_lookup` 直接 `bl` 读宿主的 `/etc/ld.so.cache`，以及 `husk-ldconfig` 的条目
+  排序与加载器二分查找要求的降序相反。
+- **`realpath()` / `dladdr()` 交出的路径规范化**。带 rootfs 前缀的路径不再只剥前缀返回，
+  软链照解；`dladdr` 不再把宿主路径和软链名原样交给上层——LibreOffice 就是被这一条卡死的
+  （`DeploymentException` → 修完 `soffice --version` 与 Writer 都正常）。
+- 天玑端 WD 桌面（HuskWD `0.1.8`）与高通端（`0.1.7-qcom`）同一发布页交付；桌面音频双向、
+  视频播放、浏览器内视频、VA 资产入库都已在真机收口。
+
+`0.0.39` 树上的门禁 A 是 **38/38**（2026-12-01 实测），重复启动 **20/20** 每次 11–13 s 起到
+合成器、force-stop 后无残留。相机预览与标准 VA-API 1080p 仍是 FAIL，见「已知限制」。
 
 | 项目 | 结果 | 证据 |
 |---|---|---|
@@ -323,6 +333,13 @@ docs/design/evidence/    每个结论对应的设备原始输出
 | 标准 VA-API 视频 | **FAIL**：720p 通过；1080p / High profile 12–25 帧后停摆 | `367-video-va-ab-20261128` |
 | 运行时发行包审计 | PASS | `367-dist-0.0.37-20261128` |
 | 高通 WD 桌面上屏（Adreno 825，2362×1080） | 通过：桌面完整上屏、动效在 GPU 上；真机验收「动效流畅、应用秒开」 | `376-wd-a825-gmem-sysmem-20261129` + HuskWD `0.1.7-qcom` |
+| 门禁 A（0.0.39 树） | PASS=38，FAIL=0，SKIP=0 | 2026-12-01 真机，`14-gate-a-acceptance.sh` |
+| 重复启动 20 次 | 20/20，每次 11–13 s 起到 `gnome-shell`，force-stop 后残留 0 | 2026-12-01 真机 |
+| 加载器读 guest 的 `ld.so.cache` | 只经缓存可见的 `libctest.so` 在 `/` 与 `/tmp` 都能 `dlopen` | `389-loader-ld-so-cache-20261201` |
+| LibreOffice 24.2 | `soffice --version` 正常，Writer 在 WD 会话里开窗 | `390-dladdr-realpath-libreoffice-20261201` |
+| 桌面音频双向（两芯片） | `pw-top` R 2052 帧 quantum、ERR 0，麦克风回环 peak 413 | HuskWD `385` |
+| 音视频同步 | 端到端 ~107 ms，全程无累积漂移；残留 90 ms 是 HAL 地板 | HuskWD `386` |
+| 浏览器内视频 | Firefox 161 上 H.264 / VP9 都出画 | HuskWD `384` + Linuxhub `388` |
 
 未在设备上复跑的项目继续写 UNVERIFIED；编译成功、驱动加载、element 注册都不会被当成功能
 通过。完整结果见 [`docs/RESULTS.md`](docs/RESULTS.md)。
