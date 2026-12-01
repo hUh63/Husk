@@ -3830,6 +3830,7 @@ unsafe fn virt_mount_text(info: bool) -> usize {
 
 const SYS_SYSINFO: usize = 179;
 const SYS_SCHED_GETAFFINITY: usize = 123;
+const SYS_UNAME: usize = 160;
 const CLOCK_REALTIME: usize = 0;
 /// arm64 Android builds with CONFIG_HZ=100, which is the unit /proc/stat is in.
 const USER_HZ: u64 = 100;
@@ -3923,6 +3924,25 @@ unsafe fn synth_sysctl(p: &[u8]) -> Option<&'static [u8]> {
         i += 1;
     }
     None
+}
+
+/// `uname(2)` is available even where Android denies the matching proc files.
+/// Write only the kernel release field (offset 130 in `struct utsname`).
+unsafe fn synth_kernel_release(at: &mut usize) -> bool {
+    let mut u = [0u8; 65 * 6];
+    if syscall4(SYS_UNAME, u.as_mut_ptr() as usize, 0, 0, 0) != 0 {
+        return false;
+    }
+    let start = 65 * 2;
+    let mut end = start;
+    while end < start + 65 && u[end] != 0 {
+        end += 1;
+    }
+    if end == start {
+        return false;
+    }
+    vt_put(at, &u[start..end]);
+    true
 }
 
 unsafe fn synth_proc_stat(at: &mut usize) -> bool {
@@ -4261,6 +4281,21 @@ unsafe fn virt_synth(p: &[u8]) -> Option<usize> {
             return Some(at);
         }
         at = 0;
+    }
+    if p == b"/proc/version" {
+        vt_put(&mut at, b"Linux version ");
+        if !synth_kernel_release(&mut at) {
+            return None;
+        }
+        vt_put(&mut at, b" (Android)\n");
+        return Some(at);
+    }
+    if p == b"/proc/sys/kernel/osrelease" {
+        if !synth_kernel_release(&mut at) {
+            return None;
+        }
+        vt_put(&mut at, b"\n");
+        return Some(at);
     }
     if p == b"/proc/uptime" {
         let s = sysinfo_read()?;
@@ -5330,6 +5365,18 @@ unsafe fn stat_like(path: *const CChar, st: *mut u8, flags: CInt) -> CInt {
             && drm_node_stat(st)
         {
             return 0;
+        }
+        // The namespace's synthesized files are real regular files to callers.
+        // `open()` already gets a memfd from virt_open(); `stat()` must agree or
+        // oosplash rejects a perfectly readable /proc/version as "not mounted"
+        // and LibreOffice exits before main().
+        if let Some(fd) = virt_open(&gp[..n], 0) {
+            if fd < 0 {
+                return fd;
+            }
+            let r = ret_or_errno(syscall4(SYS_FSTAT, fd as usize, st as usize, 0, 0));
+            syscall4(SYS_CLOSE, fd as usize, 0, 0, 0);
+            return r;
         }
         if passthrough(&gp[..n]) {
             return ret_or_errno(syscall4(
@@ -8879,6 +8926,31 @@ pub unsafe extern "C" fn statx(
                 && drm_node_statx(buf)
             {
                 return 0;
+            }
+            // Keep statx() in agreement with open()/fstat() for namespace-owned
+            // proc files. coreutils >= 9 reaches for statx first, so fixing only
+            // newfstatat still makes /proc/version look absent to LibreOffice's
+            // startup script and to `stat /proc/version`.
+            if let Some(fd) = virt_open(&gp[..n], 0) {
+                if fd < 0 {
+                    return fd;
+                }
+                let mut pb = [0u8; 32];
+                let proc_path = fd_proc_path(fd, &mut pb);
+                let pass_flags = flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH);
+                let r = syscall5(
+                    SYS_STATX,
+                    AT_FDCWD as usize,
+                    proc_path.as_ptr() as usize,
+                    pass_flags as usize,
+                    mask as usize,
+                    buf as usize,
+                );
+                rc::close(fd);
+                if r == 0 {
+                    own_patch_statx(buf);
+                }
+                return ret_or_errno(r);
             }
         }
     }

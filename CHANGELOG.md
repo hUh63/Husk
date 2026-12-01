@@ -20,6 +20,12 @@
   `_dl_cache_libcmp` **降序**；补排序。真机：`/opt/cachetest/hello` 在 `/` 与 `/tmp` 都出
   `hello ct=7`，`CDLL("libctest.so")` 出 `dlopen ct=7`，Firefox 161 正常，缓存 1153 条。
   证据 `389-loader-ld-so-cache-20261201`。
+- 2026-12-02：**`/proc/version` 的 `stat()`/`statx()` 与读取视图对齐**。此前 shim 已经能
+  `open()` 合成 `/proc/version`，但 `oosplash` 启动前还会 `stat()`、coreutils 9 会先走
+  `statx()`；两者仍报 ENOENT，LibreOffice 会误判 `/proc not mounted` 后退出。现在两条
+  stat 路径都通过 `virt_open()` 的 memfd + `/proc/self/fd/<n>` 返回普通文件状态。真机
+  `stat /proc/version`、`stat /proc/sys/kernel/osrelease` 和
+  `oosplash --version` 均返回 0。证据 `392-proc-version-statx-20261202`。
 - 2026-12-01：**办公软件 LibreOffice 能起了**。`realpath()` 对带 rootfs 前缀的路径只剥前缀、
   不解析软链；`dladdr()` 交回宿主路径与软链名（LO 拿它算 `$BRAND_BASE_DIR`，于是去
   `lib/aarch64-linux-gnu/unorc` 找 uno 的 ini，真文件在 `program/`，直接抛

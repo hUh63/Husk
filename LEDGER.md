@@ -586,6 +586,7 @@
 | H61 | 标准 VA-API 视频路径（gst-vaapi → vaapih264dec → bridge → MediaCodec）在 High profile 与 1080p 上停摆 | 🟡 已改，运行未验 | 2026-11-30 修掉 CPU 回读路径三处缺陷：读后释放、忽略 `info.offset`、双遍全帧拷贝；并让队列满时丢弃无人认领的帧解 PTS 死等。装机后 `video|bridge|LISTEN` 正常、无崩溃。1080p High 的帧率与画面未验，旧 A/B 见 evidence 367-video-va-ab；本次改动见 evidence 383 |
 | H62 | VA 资产只在设备 rootfs 里，没进 dist tar、也没进 App assets | CLOSED | 2026-12-01：`vendor/va/` + `make dist` + `install-husk.sh` + `assets/husk/va/` + `HuskRuntime.installVa()` 四处齐了，真机删文件重启回填验证过 |
 | H63 | X11 → WD 迁移（换掉 X11 合成/呈现链路）：两端都交付 | CLOSED | 高通 husk evidence 373/374/376 + HuskWD `0.1.7-qcom`；天玑 HuskWD evidence 378/379/380 + `0.1.8` |
+| H64 | LibreOffice 的 `oosplash` 把可读的 `/proc/version` 判成未挂载；coreutils 的 `statx()` 也看不见合成文件 | FIXED | 2026-12-02：`stat_like()`/`statx()` 对 `virt_open()` 的 memfd 做 fstat/statx；真机 `stat` 两个合成文件 rc=0，`oosplash --version` 出 24.2.7.2。evidence 392 |
 
 ## 附 · Adreno 桌面「块状错色 / 窗口不合成」与 Mali 修补差异（2026-11-28 实测）
 
