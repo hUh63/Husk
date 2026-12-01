@@ -74,7 +74,7 @@ link map 里跳过自身地址取）、`execveat`（折成一次 `execve`）。
    默认关闭——也就是说**这一层现在是 0 覆盖**，不是"部分覆盖"。
 2. ~~两个真缺口：`dlmopen`、`execveat`~~ —— 0.0.13 已收（evidence 219）。现在没有
    已知的「符号层真缺口」，剩下的 13 个都是实测无后果或权限层不可达。
-3. **并发**：`lib.rs` 里 `static mut` 63 处、`Atomic` 21 处。已经给 `/proc/self/exe`
+3. **并发**：`lib.rs` 里 `static mut` 67 处、`Atomic` 21 处。已经给 `/proc/self/exe`
    的发布通道加了 seqlock（evidence 217），其余共享状态还没逐个过。
 4. **普查负载偏窄**：`coverage-sweep` 现在跑的是 4 条命令行负载（`ls`/`find`/`python3`/`apt`），
    GUI 侧（Nautilus、Shell、浏览器）还没纳入。

@@ -39,7 +39,7 @@ files/rootfs-full -> release-tree-final/root
 | 安装器退出码 | `INSTALL_RC=0`（`--upgrade`，0.0.37 发行包） | 358 |
 | Tree Integrity | `PASS=14 FAIL=0` | 358 |
 | Gate A | `PASS=38 FAIL=0 SKIP=0` | 358 |
-| A-hw | `PASS=4 FAIL=11` —— **外部阻塞**：相机/麦克风/定位未授权，宿主未建 `/run/husk/*.sock` | 358 |
+| A-hw | 最新 `PASS=15 FAIL=0`（权限侧 debug 变体，2026-11-28）；同一组用例在未授权宿主上仍是 `PASS=4 FAIL=11` —— 相机/麦克风/定位未授权、宿主未建 `/run/husk/*.sock`，不是硬件问题 | 367、358 |
 | GPU loader defaults | `PASS=9 FAIL=0 SKIP=0` | 358 |
 | readback 19 项 | `PASS=19 FAIL=0`；`READBACK_AUDIT PASS=6 FAIL=0` | 358 |
 | ICD canonical | `PASS=15 FAIL=0`（`24-icd-canonical.sh`） | 358 |
@@ -52,7 +52,9 @@ files/rootfs-full -> release-tree-final/root
 0.0.37 这一轮的树是发行包 `--upgrade` 装出来的
 `files/linux/distributions/ubuntu-24.04/rootfs`，运行身份写在 `etc/husk/runtime-identity`
 （version 0.0.37 / loader `67f543b9…` / PanVK `f73600da…`），门禁 A 38/0/0 全过。
-A-hw 的 11 条失败全部落在“没有人授权 + 宿主没有 socket”两件事上，不是硬件坏了：
+0.0.38 起 A-hw 以 367 的 `15/0` 为准（权限侧 debug 变体：宿主把相机、麦克风、定位
+授权齐并建好 `/run/husk/*.sock`）。358 那轮的 11 条失败全部落在“没有人授权 + 宿主没有
+socket”两件事上，不是硬件坏了：
 `RECORD_AUDIO`/`CAMERA`/`ACCESS_COARSE_LOCATION` 都是 `<absent>`，`/run/husk/` 下一次只有
 `ipc/` 和 `mounts`。相机 V4L2/GStreamer fixture（不需要权限）是 `camera-fixture: PASS`。
 

@@ -22,6 +22,7 @@ members = [
     "crates/session-env",
     "crates/nr-tools",
     "crates/path-shim",
+    "crates/rootcache-parse",
     "crates/logd",
     "crates/husk-init",
     "crates/ldconfig",

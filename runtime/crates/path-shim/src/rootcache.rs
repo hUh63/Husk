@@ -135,28 +135,10 @@ unsafe fn match_at(hay: *const u8, at: usize, needle: &[u8]) -> bool {
     true
 }
 
-/// Copy one NUL-terminated string from `src[so..]` to `dst[doff..]`, advancing
-/// both cursors past the NUL. Returns false if `dst` would overflow `cap`.
-unsafe fn copy_cstr(
-    src: *const u8,
-    so: &mut usize,
-    dst: *mut u8,
-    doff: &mut usize,
-    cap: usize,
-) -> bool {
-    loop {
-        if *doff >= cap {
-            return false;
-        }
-        let c = *src.add(*so);
-        *dst.add(*doff) = c;
-        *so += 1;
-        *doff += 1;
-        if c == 0 {
-            return true;
-        }
-    }
-}
+/// 逐字节复制与字符串表扫描都在 rootcache-parse 里：那是一份可以在 host 上跑
+/// 单元测试的纯逻辑（截断、错偏移、缺终止符都要被拒绝），这里只负责把 mmap
+/// 区域的裸指针包成切片。仍然没有任何 libc 调用。
+use rootcache_parse as rcparse;
 
 /// `$NR_ROOTFS/etc/ld.so.cache`, NUL-terminated into `buf`; also hands back the
 /// root itself, which is the prefix every path in the cache needs.
@@ -295,18 +277,14 @@ unsafe fn guest_cache(
         return MAP_FAILED;
     }
 
-    // How much the prefixing adds: one prefix per path string.
-    let mut grown = 0usize;
-    let mut o = str_off;
-    while o < size {
-        if *src.add(o) == b'/' {
-            grown += root_len;
-        }
-        while o < size && *src.add(o) != 0 {
-            o += 1;
-        }
-        o += 1;
-    }
+    // How much the prefixing adds: one prefix per path string. The scan also
+    // rejects a table whose last string has no terminator - a truncated file
+    // must fail here, not read past the mapping further down.
+    let bytes = core::slice::from_raw_parts(src, size);
+    let grown = match rcparse::prefix_growth(&bytes[str_off..], root_len) {
+        Some(g) => g,
+        None => return MAP_FAILED,
+    };
     let new_size = str_off + len_strings + grown;
 
     let dst = sc(
@@ -345,7 +323,12 @@ unsafe fn guest_cache(
             return MAP_FAILED;
         }
         let key_new = doff;
-        if !copy_cstr(src, &mut so, d, &mut doff, new_size) {
+        if !rcparse::copy_cstr(
+            bytes,
+            &mut so,
+            core::slice::from_raw_parts_mut(d, new_size),
+            &mut doff,
+        ) {
             sc(SYS_MUNMAP, dst as usize, new_size, 0, 0, 0, 0);
             return MAP_FAILED;
         }
@@ -362,7 +345,12 @@ unsafe fn guest_cache(
                 k += 1;
             }
         }
-        if !copy_cstr(src, &mut so, d, &mut doff, new_size) {
+        if !rcparse::copy_cstr(
+            bytes,
+            &mut so,
+            core::slice::from_raw_parts_mut(d, new_size),
+            &mut doff,
+        ) {
             sc(SYS_MUNMAP, dst as usize, new_size, 0, 0, 0, 0);
             return MAP_FAILED;
         }

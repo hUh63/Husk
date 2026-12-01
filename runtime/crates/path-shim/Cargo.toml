@@ -9,6 +9,7 @@ runtime-core = { path = "../runtime-core" }
 drm-shim = { path = "../drm-shim" }
 v4l2-shim = { path = "../v4l2-shim" }
 husk-fd-identity = { path = "../fd-identity" }
+rootcache-parse = { path = "../rootcache-parse" }
 
 [lib]
 crate-type = ["cdylib"]

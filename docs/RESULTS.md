@@ -81,7 +81,7 @@
 | 空目录安装 | `INSTALL_RC=0` | 308 |
 | Tree Integrity | `PASS=23 FAIL=0`（旧树）→ 0.0.37 树 `PASS=14 FAIL=0` | 308、310、358 |
 | Gate A | `PASS=34 FAIL=0 SKIP=1`（旧树）→ 0.0.37 树 `PASS=38 FAIL=0 SKIP=0` | 310、358 |
-| A-hw | `PASS=14 FAIL=0`（2026-11-27 白天，已授权环境）→ 当前测试宿主 `PASS=4 FAIL=11`（未授权 + 无 socket） | 323、358 |
+| A-hw | `PASS=15 FAIL=0`（2026-11-28，权限侧 debug 变体，最新正式验收）→ `PASS=14 FAIL=0`（2026-11-27 白天，普通用户授权路径）→ `PASS=4 FAIL=11`（未授权宿主 + 无 socket，不是硬件问题） | 367、323、358 |
 | GPU loader defaults | `PASS=9 FAIL=0 SKIP=0` | 310、358 |
 | dpkg | 807 installed / 807 `.list` | 308 |
 | 中文 locale | 6,222,864-byte locale archive，413 个 zh_CN `.mo` | 308 |

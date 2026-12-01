@@ -283,6 +283,7 @@ version = "0.1.0"
 dependencies = [
  "drm-shim",
  "husk-fd-identity",
+ "rootcache-parse",
  "runtime-core",
  "v4l2-shim",
 ]
@@ -318,6 +319,10 @@ dependencies = [
  "untrusted",
  "windows-sys",
 ]
+
+[[package]]
+name = "rootcache-parse"
+version = "0.1.0"
 
 [[package]]
 name = "runtime-core"
