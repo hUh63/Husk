@@ -11,6 +11,22 @@
 
 ### 变更
 
+- 2026-12-01：**加载器开始读 guest 自己的 `/etc/ld.so.cache`**。两处根因一起修：①
+  `ld-stage1.so` 的 `_dl_load_cache_lookup` 直接 `bl` 读 `/etc/ld.so.cache`，不是 GOT 槽、
+  又发生在 `_dl_init` 之前，路径 shim 拦不到，读到的是 Android 宿主那份；现在嵌入期按
+  `adrp/add` + 就近 `bl` + `mov/cmn` 判 MAP_FAILED 定位并改指 shim 的
+  `nr_read_rootfs_cache`，shim 从 `NR_ROOTFS` 打开 guest 缓存、把以 `/` 开头的值加前缀重写进
+  匿名映射。② `husk-ldconfig` 原来按字节序升序写条目，而加载器二分查找要求
+  `_dl_cache_libcmp` **降序**；补排序。真机：`/opt/cachetest/hello` 在 `/` 与 `/tmp` 都出
+  `hello ct=7`，`CDLL("libctest.so")` 出 `dlopen ct=7`，Firefox 161 正常，缓存 1153 条。
+  证据 `389-loader-ld-so-cache-20261201`。
+- 2026-12-01：**办公软件 LibreOffice 能起了**。`realpath()` 对带 rootfs 前缀的路径只剥前缀、
+  不解析软链；`dladdr()` 交回宿主路径与软链名（LO 拿它算 `$BRAND_BASE_DIR`，于是去
+  `lib/aarch64-linux-gnu/unorc` 找 uno 的 ini，真文件在 `program/`，直接抛
+  `DeploymentException`）。shim 两处都改：realpath 走完整 chase；新增 `dladdr`/`dladdr1`
+  拦截返回规范化 guest 路径，`interposed` 214→216。另有一半是出装：这棵 rootfs 只有 X11 的
+  `libvclplug_genlo.so`，`libreoffice-gtk3` 只被 `libreoffice-gnome` Recommends，离线清单已补。
+  真机 Writer 正常开窗、`soffice --version` 出 24.2.7.2。证据 `390-dladdr-realpath-libreoffice-20261201`。
 - 2026-11-30：**loader 布局改为从输入 ELF 推导**，不再写死 `_dl_init`、`bl` 调用点与 shim 落位。
   `nr-tools embed` 按 16 字节指纹定位 `_dl_init`、扫描唯一 `bl` 调用点、按文件长度与最后一段
   vaddr 算 `f_base`/`v_base`；指纹或调用点缺失、出现歧义时拒绝构建。嵌入后清零
