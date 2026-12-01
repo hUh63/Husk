@@ -11,7 +11,7 @@
 
 ## 0 · 一页结论
 
-- 本账 **214 行**（2026-11-30 逐行统计）：✅ 108 行有证据 · 🟡 30 行部分 · ⬜ 65 行未做或无证据 · ⛔ 8 行外部阻塞 · ❓ 3 行 UNKNOWN。
+- 本账 **224 行**（2026-12-01 逐行重统计，口径：表格里状态列以标记开头的行）：✅ 129 行有证据 · 🟡 31 行部分 · ⬜ 54 行未做或无证据 · ⛔ 7 行外部阻塞 · ❓ 3 行 UNKNOWN。
 - 缺陷历史 118 条：**104 条已修或已验证**（96 FIXED + 5 VERIFIED + 1 CLOSED + H59 权限侧 + H63 WD 呈现链两端收口），11 条 OPEN，2 条 OUT-OF-SCOPE，1 条被纠正。
 - 三份旧账对不上：TODO 里 168 个空框、ledger 里 118 条，同一件事两边状态不同；你登记的原文 483 行 / 231 框，仓库里只有 346 行 / 218 框。
 - 三个最大的真缺口：
@@ -260,19 +260,19 @@
 | 并发客户端 | ⬜ | 未测 |
 | 断开重连 | ⬜ | 未测 |
 | `/dev/snd` 不可用的限制写清 | 🟡 | 已写口径，未在 real 设备复核 |
-| 宿主 `audio-out.sock` 缺失 | ⛔ | H59 桥 OPEN（宿主无 `AudioRecord` / `AAudio`） |
+| 宿主 `audio-out.sock` 缺失 | ✅ 2026-12-01 关闭 | H59 这条判错了对象：宿主本来就有 `AAudio`。真因在两侧都没接：producer 的 `meta_anland_audio_new()` 定义了从没被调用，宿主 `wd_bridge.c` 也从来没读 `get_audio_fd()`。现在 guest 图里有 `Anland remote speaker` / `Anland remote microphone`，宿主用 AAudio 流直接收发（HuskWD evidence 385）。旧 `module-pipe-sink` + `audio-relay` 旁路弃用 |
 
 ### 13.3 视频（7）
 
 | 项 | 状态 | 证据 |
 |---|---|---|
-| VA-API 驱动（自有 `husk_drv_video.so`） | 🟡 | 设备上可用；**未进 dist / assets**（H62） |
+| VA-API 驱动（自有 `husk_drv_video.so`） | ✅ 0.0.39（H62 关闭） | 四份资产随包走：`vendor/va/` → `dist/guest/`（`make dist`）+ App `assets/husk/va/` + `HuskRuntime.installVa()`，附 PROVENANCE 与 SHA256SUMS。**只入库不切路线**：`vainfo` 在设备上仍 SIGSEGV（H61 OPEN），默认仍走软解 |
 | MediaCodec 桥 | 🟡 | 自有 SurfaceControl 路径 1080p30 / 600 s 通过；标准 VA 路径停摆（H61） |
 | 1080p30 | 🟡 | 自有路径 ✅；VA-API 1080p 12–25 帧后卡（H61） |
 | 十分钟长稳 | 🟡 | 自有路径 600 s 通过；VA 路径未达 |
-| 音视频同步 | ⬜ | 未测 |
-| 解码帧交给桌面 | 🟡 已改，运行未验 | 乱码与横向条纹定位到 CPU 回读路径：原实现先 `releaseOutputBuffer` 再读指针，且忽略 `info.offset`，等于读一块 codec 已经在重写的内存。2026-11-30 已改为先拷后放并补 offset，evidence 383；totem 实看未验 |
-| 播放器兼容性 | 🟡 | 只验 totem 一条 |
+| 音视频同步 | 🟡 已测，移交 0.0.40 | 2026-12-01：音频端到端 ~192 ms → ~107 ms（guest quantum 2052→1024、AAudio 缓冲 ×2→×1），视频 ~17 ms，声音仍晚 ~90 ms。量法 `AAudioStream_getTimestamp` 的 `written - pos` 全程恒 85.3 ms → 无累积漂移；残留是 HAL 地板（`audio_flinger` 全是 MIXER 线程、无 FastMixer）。下一步让 producer 用 `SPA_PARAM_Latency` 上报真实延迟由播放器自己补偿（HuskWD evidence 386） |
+| 解码帧交给桌面 | ✅ 2026-12-01 | 乱码与横向条纹定位到 CPU 回读路径：原实现先 `releaseOutputBuffer` 再读指针、且忽略 `info.offset`，等于读一块 codec 正在重写的内存；改为先拷后放并补 offset（evidence 383）。呈现侧另修：在飞帧 1500 ms 无 ack 就丢会话重连（HuskWD W31），天玑真机 1080p60 连播三遍不黑屏、关掉播放器后画面逐张一致（evidence 381） |
+| 播放器兼容性 | 🟡 | totem + Firefox 两条；真实站点与长稳未验（Linuxhub evidence 388） |
 
 ### 13.4 传感器与定位（9）
 
@@ -367,13 +367,13 @@
 | 三角已修或明确阻塞 | ✅ | H57 驱动源码修复 |
 | 启动波动已定量并修复或说明原因 | 🟡 | 中位 11.35 s；4–5 s 异常来源未全归因 |
 | 交互卡顿已定量 | 🟡 | 整帧 31 ms = 32 fps；**交互帧时间未测** |
-| 门禁 A 全过 | 🟡 | 36/0 是旧树；0.0.38 树未重跑，移交 0.0.39 |
+| 门禁 A 全过 | ✅ | 0.0.39 树 38/0：2026-12-01 直接跑 `14-gate-a-acceptance.sh` PASS=38 FAIL=0 SKIP=0（36/0 那条是旧树） |
 | A-hw 全过 | ✅ | 15/0（权限侧 debug 变体） |
 | GPU 全局继承全过 | 🟡 | 3/0；13 项未逐条断言 |
 | GPU soak 全过 | ✅ | 19/0（4 路 × 300 s） |
 | readback 全过 | ✅ | 19/0 |
-| 音频全过 | 🟡 | 4/0；宿主 `audio-out.sock` 缺 |
-| 相机全过或明确外部阻塞 | 🟡 | 数据链 15/0；桌面预览帧率仍 FAIL（H60） |
+| 音频全过 | ✅ | 4/0；「宿主 `audio-out.sock` 缺」那条已关闭——宿主 AAudio 双向直收直发（HuskWD evidence 385，见 §13.2 / §20） |
+| 相机全过或明确外部阻塞 | 🟡 | 数据链 15/0；H60 已改到 28.94 fps（evidence 382），高通端未复测，所以仍 🟡 |
 | 桌面 / 输入全过 | ✅ | 2026-11-29 WD 真机：桌面完整、鼠标全套、键盘、直接触摸、双指三指手势、剪贴板双向均验收；20 次循环未单独跑 |
 | 干净树安装全过 | ✅ | evidence 358 |
 | VERSION / CHANGELOG / README / STATUS / LIMITATIONS / COMPATIBILITY / RESULTS 一致 | ✅ | evidence 367 §5 |
@@ -403,14 +403,15 @@
 | 标准 VA-API 1080p / High profile 停摆 | 🟡 呈现侧已收口，解码侧未走 | H61。2026-11-30：1080p60 High profile 播三遍不黑屏、无残留（HuskWD W31 + evidence 381），但那条链是 libav 软解，VA-API 解码路径本轮没跑 |
 | VA 资产进 dist 与 App assets | ✅ 0.0.39（2026-12-01，H62 关闭） | 四份随包走：`vendor/va/` 里存 `husk_drv_video.so`、`libva_node_shim.so`、`libgstvaapi.so`、`vainfo`，附 PROVENANCE 与 SHA256SUMS；`make dist` 拷进 `dist/guest/`，`install-husk.sh` 按 SHA 校验落盘；App 侧 `assets/husk/va/` + `HuskRuntime.installVa()` 幂等安装（删掉两枚文件后重启实测 `ensureInstalled va installed=2`，哈希与 mode 都回填）。**只入库不切路线**：`vainfo` 在设备上仍 SIGSEGV（H61 OPEN），默认仍是软解 |
 | 桌面音频双向通道 | ✅ 0.0.39（2026-12-01 真机） | 两芯片共同。根因不是缺 socket：①producer 侧 `meta_anland_audio_new()` 定义了从没被调用，PipeWire 图里没有 `anland-speaker`；②宿主 `wd_bridge.c` 从没读 `get_audio_fd()`。现在 guest 图里有 `Anland remote speaker`（默认 sink）与 `Anland remote microphone`，宿主用 AAudio 输出/输入流直接收发，`pw-top` R 2052 帧 quantum、ERR 0，吞吐 ≈190 KB/s 与 48k/2ch/S16 相符，麦克风回环 peak 413 / rms 48。静音 2 s 停流不占焦点。旧 PRoot 时期的 `module-pipe-sink` + `audio-relay` 旁路本轮弃用。证据：HuskWD evidence 385 |
-| 音视频同步 | 🟡 0.0.39（2026-12-01 已测，残留 90 ms） | 音频端到端 ~192 ms → **~107 ms**（guest quantum 2052→1024 帧、AAudio 缓冲 burst×2→burst×1、试 EXCLUSIVE），视频 ~17 ms，声音仍晚约 90 ms。量法：`AAudioStream_getTimestamp` 的 `written - pos`，全程恒为 85.3 ms → 无累积漂移。残留是 HAL 地板（`dumpsys media.audio_flinger` 全是 MIXER 线程、无 FastMixer），宿主压不动；quantum 512 试过能到 74.7 ms 但每 7 s 一次 ERR。下一步不是 delay 视频，而是让 producer 用 `SPA_PARAM_Latency` 上报真实延迟、由播放器自己补偿。证据：HuskWD evidence 386 |
+| 音视频同步 | 🟡 移交 0.0.40（2026-12-01 已测，残留 90 ms） | 音频端到端 ~192 ms → **~107 ms**（guest quantum 2052→1024 帧、AAudio 缓冲 burst×2→burst×1、试 EXCLUSIVE），视频 ~17 ms，声音仍晚约 90 ms。量法：`AAudioStream_getTimestamp` 的 `written - pos`，全程恒为 85.3 ms → 无累积漂移。残留是 HAL 地板（`dumpsys media.audio_flinger` 全是 MIXER 线程、无 FastMixer），宿主压不动；quantum 512 试过能到 74.7 ms 但每 7 s 一次 ERR。下一步不是 delay 视频，而是让 producer 用 `SPA_PARAM_Latency` 上报真实延迟、由播放器自己补偿。证据：HuskWD evidence 386。0.0.39 不再追这条 |
 | 门禁 A 在 0.0.39 树上重跑 | ✅ 0.0.39（2026-12-01 真机 38/38） | `DEV=UKHMMB8PYTGECMNV ROOTFS=files/linux/distributions/ubuntu-24.04/rootfs` 直接跑 `14-gate-a-acceptance.sh`：PASS=38 FAIL=0 SKIP=0。第一次跑出 1 个 FAIL，是 `/data/user` 存在——那是我用 q.sh 手跑 `soffice`/gtk 时 HOME 还是 Android 的 app 目录，把 profile 写进了树里；删掉即 38/38。真实入口（`husk-session.sh`/`husk-desktop.sh`）都显式 `HOME=/root|/home/husk` |
 | 重复启动 20 次不进安全模式 | ✅ 0.0.39（2026-12-01 真机 20/20） | 每轮 `am force-stop` → 起 App → 等首页就绪 → 点「进入桌面」：gnome-shell 11–13 s 起来，force-stop 后残留进程 0，`tmp/runtime-husk` 里没有任何 safe 标记。量法：`pgrep -f gnome-shell`。原注解写「comm 全是 `libld.so`、`pgrep -x` 恒 0」是错判，2026-12-01 复核为 comm=`gnome-shell`、`pgrep -x` 可用（evidence 391 §1） |
-| 长稳脚本化采样 600 s 以上并留量化数字 | 🟡 | 观察口径已过：0.0.38 连续 30+ 分钟无崩，天玑 HuskWD evidence 380 §5 记 30 分钟 + 60.69 fps。仍缺脚本化 p95 与掉帧计数 |
+| 长稳脚本化采样 600 s 以上并留量化数字 | 🟡 实跑已过，脚本化移交 0.0.40 | 观察口径连续过关：0.0.38 30+ 分钟无崩（HuskWD 380 §5，60.69 fps）；2026-12-01 重测桌面连跑 30 分钟（>600 s）无崩、无闪屏，1080p60 连播三遍不黑屏，用户现场验收判定通过。仍缺脚本化 p95 与掉帧计数，那部分归 0.0.40 |
 | rootfs 主体走全新装机端到端 | ⬜ 0.0.39 | 0.0.38 的 rootfs 是现树导出，没走装机流程 |
 | 只换加载器的 0.0.38 → 完整包 0.0.39 升级路径 | ⬜ 0.0.39 | 没实测 |
 | 加载器不读 rootfs 的 `ld.so.cache`：自带私有 `.so` 的应用必须软链进默认目录 | ✅ 0.0.39（2026-12-01 真机，evidence 389） | 两处根因一起修：①`ld-stage1.so` 的 `_dl_load_cache_lookup` 直接 `bl` 读 `/etc/ld.so.cache`，不是 GOT 槽、又在 `_dl_init` 之前，路径 shim 拦不到——现在嵌入期定位那条字面量改指 `nr_read_rootfs_cache`，从 `NR_ROOTFS` 打开 guest 缓存、把 `/` 开头的值加前缀重写进匿名映射；②`husk-ldconfig` 条目按字节序升序写，加载器二分查找要 `_dl_cache_libcmp` 降序——补排序。实测 `/opt/cachetest/hello` 在 `/` 与 `/tmp` 都出 `hello ct=7`，`CDLL("libctest.so")` 出 `dlopen ct=7`，Firefox 161 正常，缓存 1153 条。未动：默认目录软链仍会被当候选；`/opt/firefox` 未进 `ld.so.conf.d`，三个私有库仍靠软链 |
 | 办公软件 LibreOffice 打不开（`DeploymentException` / `X11 error`） | ✅ 0.0.39（2026-12-01 真机，evidence 390） | 两个运行时根因：①`realpath()` 对已带 rootfs 前缀的路径只剥前缀、不解析软链；②`dladdr()` 交出宿主路径和软链名，LO 拿它算 `$BRAND_BASE_DIR`，于是去找 `lib/aarch64-linux-gnu/unorc` 而真文件在 `program/`。shim 两处都修：realpath 走完整 chase；新增 `dladdr`/`dladdr1` 拦截，返回规范化后的 guest 路径。第三处是出装问题：rootfs 只装了 X11 的 `libvclplug_genlo.so`，`libreoffice-gtk3` 只被 `libreoffice-gnome` Recommends，离线清单已补。真机 Writer 起窗、GUI 正常；`soffice --version`、Firefox、apt、ldconfig 无回归 |
+| 桌面里拿不到 root：`su` 被 husk-su 直接拒，`sudo` 结构性不可用 | ✅ 0.0.39（2026-12-01 真机，evidence 391 §3） | 两条路分开定性：`sudo` 永远用不了——它靠 setuid 提权，而本域里 root 就是 Android 应用 uid，`setuid` 位不生效，PAM 修好后报 `effective uid is not 0`；`su` 是我们自己的策略，放开「切到 root」即可，侧向切换（非 root→另一个非 root）仍然拒。真机 `su husk -c 'su -c id'` → `uid=0(root) gid=0(root)`。App 侧把 `sudo` 指向 husk-su（`HUSK_SUDO=1`），`sudo id` 也出 `uid=0`。运行时侧 commit `57dbd27` + `c9f6b58` |
 | GTK4 `GSK_RENDERER` 当前值复核 | ⬜ 0.0.39 | evidence 186 是旧值 |
 | 软键盘删除键一次删两个字：`WdIme.sendKeyEvent` 不看 action，一次按键发两对 down/up | 🟡 0.0.39 已改，等软键盘真机复测 | 主仓库 `WdIme.kt:113`，上游 `SystemIME.java:293` 是按 action 分的；后端 `pressed_keys` 去重只丢连续同态，中间夹 up 拦不住。只在 App 侧改，运行时无需动 |
 | guest 进程的 comm 是 `libld.so`，`pgrep -x` / `pkill -x` 失效 | ✅ 早于 0.0.39（2026-11-23 落地，2026-12-01 复核，evidence 391 §1） | 修法早就在 shim 里：`path-shim/src/lib.rs:1544` `name_once()` 从 `/proc/self/cmdline` 取被跑程序 basename 后 `prctl(PR_SET_NAME)`，`boot.rs:948` 在 guest 代码之前调用（`74d3e4e`/`b1e9d48`，当时证据 146）。2026-12-01 复核：`/proc/28225/comm`=`gnome-shell`、`/proc/28233/comm`=`dbus-daemon`，guest 内 `pgrep -x gnome-shell` 直接命中 28225。原「45 个进程全叫 libld.so」是探针错判，已更正 |
