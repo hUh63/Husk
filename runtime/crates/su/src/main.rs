@@ -60,6 +60,12 @@ struct Opts {
     shell: Option<String>,
     group: Option<String>,
     argv: Vec<String>,
+    /// sudo 的 `-s`: run the shell instead of a command word list.
+    runshell: bool,
+    /// sudo 的 `-l`: print the (trivial) policy and exit.
+    list: bool,
+    /// sudo 允许 `VAR=value cmd`，这些赋值只进目标命令的环境。
+    envset: Vec<(String, String)>,
     prog: String,
 }
 
@@ -79,7 +85,11 @@ fn usage(prog: &str) -> ! {
            -u USER                     runuser spelling of the user argument\n\
            -, --                       end of options / login, as in util-linux\n\
            -h, --help                  this text\n\
-           -V, --version               print the version"
+           -V, --version               print the version\n\
+         \n\
+         Called as `sudo` (or with HUSK_SUDO=1) it takes sudo's spelling instead:\n\
+           {prog} [-EHnS] [-u USER] command [argument...]\n\
+           {prog} -i | -s [command]"
     );
     std::process::exit(EXIT_USAGE);
 }
@@ -93,6 +103,9 @@ fn parse(prog: String) -> Opts {
         shell: None,
         group: None,
         argv: Vec::new(),
+        runshell: false,
+        list: false,
+        envset: Vec::new(),
         prog,
     };
     let mut it = std::env::args().skip(1).peekable();
@@ -146,9 +159,174 @@ fn parse(prog: String) -> Opts {
     o
 }
 
+fn sudo_usage(prog: &str) -> ! {
+    eprintln!(
+        "usage: {prog} [-EHnS] [-u user] command [arg ...]\n       \
+         {prog} -i | -s [command]"
+    );
+    std::process::exit(1);
+}
+
+/// sudo 的参数表。
+///
+/// sudo 在这棵树里不是"提权"，而是一个前端：它要的东西（拿到 root 身份、按
+/// 原样执行命令、保留环境、开登录 shell）husk-su 全都能做，真正卡住的只有它
+/// 自己的 setuid 自检——`sudo: effective uid is not 0, is /usr/bin/sudo on a
+/// file system with the 'nosuid' option set`。桌面里所有"要管理员"的按钮、
+/// apt 前端、第三方脚本都硬编码 sudo，所以这条路必须通，接在 husk-su 上
+/// 是唯一不要内核配合的做法。
+///
+/// 解析规则按 sudo 的语义，不是 su 的：
+///   * 位置参数一律是命令，不是用户名（用户只来自 -u/--user）；
+///   * `VAR=value` 在命令前是环境赋值，不进 argv；
+///   * 短选项可连写（`-Eu root`、`-Hn`）；
+///   * `-i` 开登录 shell，`-s` 开当前 shell，`-l` 列策略，`-v/-k/-K` 无操作。
+fn parse_sudo(prog: String) -> Opts {
+    let mut o = Opts {
+        login: false,
+        // sudo 默认保留调用者的环境（-i 才清）。su 的默认正好相反。
+        preserve: true,
+        user: None,
+        command: None,
+        shell: None,
+        group: None,
+        argv: Vec::new(),
+        runshell: false,
+        list: false,
+        envset: Vec::new(),
+        prog,
+    };
+    let mut it = std::env::args().skip(1).peekable();
+    // sudo 的选项必须写在命令前面：第一个非选项词之后全是命令参数，
+    // 所以 `sudo sh -c '…'` 里的 -c 属于 sh，不是 sudo 的。
+    let mut end_of_opts = false;
+    while let Some(a) = it.next() {
+        if end_of_opts {
+            o.argv.push(a);
+            continue;
+        }
+        if a == "--" {
+            for rest in it.by_ref() {
+                o.argv.push(rest);
+            }
+            break;
+        }
+        if a.starts_with("--") {
+            let (name, val) = match a.find('=') {
+                Some(i) => (a[..i].to_string(), Some(a[i + 1..].to_string())),
+                None => (a.clone(), None),
+            };
+            match name.as_str() {
+                "--login" => o.login = true,
+                "--shell" => o.runshell = true,
+                "--preserve-env" => o.preserve = true,
+                "--list" => o.list = true,
+                "--non-interactive" | "--stdin" | "--set-home" | "--reset-timestamp"
+                | "--remove-timestamp" | "--askpass" | "--background" | "--close-from"
+                | "--other-user" => {}
+                "--user" | "--group" => {
+                    let v = match val {
+                        Some(v) => v,
+                        None => match it.next() {
+                            Some(v) => v,
+                            None => die(&o.prog, &format!("option requires an argument: {name}")),
+                        },
+                    };
+                    if name == "--user" {
+                        o.user = Some(v);
+                    } else {
+                        o.group = Some(v);
+                    }
+                }
+                "--version" => {
+                    println!("Sudo version 1.9.15p5 (husk-su)");
+                    std::process::exit(0);
+                }
+                "--help" => sudo_usage(&o.prog),
+                // --preserve-env=PATH,FOO 也走这里
+                other if other.starts_with("--preserve-env") => o.preserve = true,
+                other => die(&o.prog, &format!("unrecognized option: {other}")),
+            }
+            continue;
+        }
+        if a.starts_with('-') && a != "-" {
+            let cs: Vec<char> = a.chars().skip(1).collect();
+            let mut i = 0;
+            while i < cs.len() {
+                let c = cs[i];
+                match c {
+                    'E' => o.preserve = true,
+                    'i' => o.login = true,
+                    's' => o.runshell = true,
+                    'l' => o.list = true,
+                    // 无参数的开关：-H 把 HOME 指向目标账号（我们本来就设），
+                    // -n/-S 只影响密码提示，本来就没有；-b/-A/-P/-N 无意义。
+                    'H' | 'n' | 'k' | 'K' | 'S' | 'b' | 'A' | 'P' | 'N' | 'v' => {}
+                    'V' => {
+                        println!("Sudo version 1.9.15p5 (husk-su)");
+                        std::process::exit(0);
+                    }
+                    // 带参数的短选项：参数可能是本簇剩余部分，也可能是下一个词。
+                    // -c 不是 sudo 的选项，但一堆脚本按 su 的肌肉记忆写
+                    // `sudo -s -c '…'`，认了不亏：语义与 su -c 相同。
+                    'u' | 'g' | 'p' | 'c' | 'C' | 'r' | 't' | 'T' | 'U' | 'D' => {
+                        let v: String = if i + 1 < cs.len() {
+                            cs[i + 1..].iter().collect()
+                        } else {
+                            match it.next() {
+                                Some(v) => v,
+                                None => {
+                                    die(&o.prog, &format!("option requires an argument: -{c}"))
+                                }
+                            }
+                        };
+                        match c {
+                            'u' => o.user = Some(v),
+                            'g' => o.group = Some(v),
+                            'c' => o.command = Some(v),
+                            _ => {}
+                        }
+                        break;
+                    }
+                    'h' => sudo_usage(&o.prog),
+                    other => die(&o.prog, &format!("invalid option: -{other}")),
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // VAR=value 只在命令之前有意义
+        if o.argv.is_empty() {
+            if let Some(eq) = a.find('=') {
+                let (k, v) = (&a[..eq], &a[eq + 1..]);
+                let named = !k.is_empty()
+                    && k.chars().next().map(|c| c.is_ascii_alphabetic() || c == '_').unwrap_or(false)
+                    && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if named {
+                    o.envset.push((k.to_string(), v.to_string()));
+                    continue;
+                }
+            }
+        }
+        o.argv.push(a);
+        end_of_opts = true;
+    }
+    o
+}
+
 fn die(prog: &str, msg: &str) -> ! {
     eprintln!("{prog}: {msg}");
     std::process::exit(EXIT_USAGE);
+}
+
+/// 调用者在本域里的账号名（sudo -l 和 SUDO_USER 要用）。
+fn whoami_name() -> String {
+    let me = unsafe { getuid() };
+    accounts()
+        .iter()
+        .find(|e| e.uid == me)
+        .map(|e| e.name.clone())
+        .unwrap_or_else(|| me.to_string())
 }
 
 fn fail(prog: &str, msg: &str, code: c_int) -> ! {
@@ -224,7 +402,33 @@ fn main() {
                 .map(|n| n.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| "husk-su".to_string());
-    let o = parse(prog.clone());
+    // 同一个二进制两种拼写：`su` 走 util-linux 的参数表，`sudo` 走 sudo 的。
+    // 包装脚本装不了 `exec -a`，所以 HUSK_SUDO=1 也算（见 install-su.sh）。
+    let is_sudo = prog == "sudo" || std::env::var_os("HUSK_SUDO").is_some();
+    let o = if is_sudo {
+        let mut o = parse_sudo(if prog == "sudo" { prog.clone() } else { "sudo".to_string() });
+        if o.list {
+            println!(
+                "User {} may run the following commands on this container:\n    (ALL : ALL) ALL",
+                whoami_name()
+            );
+            std::process::exit(0);
+        }
+        // sudo 的三种形态收敛成 su 的三种：直连命令 / 登录 shell / 当前 shell。
+        if o.command.is_none() {
+            if o.login || o.runshell {
+                if !o.argv.is_empty() {
+                    o.command = Some(o.argv.join(" "));
+                    o.argv.clear();
+                }
+            } else if o.argv.is_empty() {
+                sudo_usage(&o.prog);
+            }
+        }
+        o
+    } else {
+        parse(prog.clone())
+    };
     let want = o.user.clone().unwrap_or_else(|| "root".to_string());
     let all = accounts();
     let entry = match all.iter().find(|e| e.name == want) {
@@ -307,6 +511,27 @@ fn main() {
     set(&mut env, "SHELL", &shell);
     if clean || get(&env, "PATH").is_none() {
         set(&mut env, "PATH", DEFAULT_PATH);
+    }
+    // HUSK_SUDO 只用来识别“这是 sudo 的调用”，不能漏进目标进程：目标里再跑
+    // `su -c ...` 时会拿它当 sudo 解析，参数表就错位了。
+    env.retain(|(k, _)| k != "HUSK_SUDO");
+    if is_sudo {
+        // 脚本经常靠 SUDO_USER / SUDO_UID 判断“我是不是已经在特权上下文里”，
+        // 少一个就会走错分支（apt 前端、安装器、CI 脚本都这么写）。
+        if let Some(c) = all.iter().find(|e| e.uid == me) {
+            set(&mut env, "SUDO_USER", &c.name);
+            set(&mut env, "SUDO_UID", &c.uid.to_string());
+            set(&mut env, "SUDO_GID", &c.gid.to_string());
+        }
+        let cmdline = match (&o.command, o.argv.is_empty()) {
+            (Some(c), _) => c.clone(),
+            (None, false) => o.argv.join(" "),
+            (None, true) => String::new(),
+        };
+        set(&mut env, "SUDO_COMMAND", &cmdline);
+    }
+    for (k, v) in &o.envset {
+        set(&mut env, k, v);
     }
 
     // ---- cwd ---------------------------------------------------------------

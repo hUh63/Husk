@@ -118,11 +118,53 @@ ICD 也在，所以不是「找不到」）。
 
 | 路 | 现象 | 结论 |
 |---|---|---|
-| `sudo` | 先 `PAM account management error: Socket operation on non-socket`（PAM 里 pam_systemd/审计要 `/dev/log`、`/run/systemd`），把 `/etc/pam.d/sudo` 换成 `pam_rootok`+`pam_permit` 后变成 `sudo: effective uid is not 0, is /usr/bin/sudo on a file system with the 'nosuid' option set` | **结构性不可用**：sudo 靠 setuid 提权，本域里 root 就是 Android 应用 uid，setuid 位不起作用 |
+| `sudo`（发行版本体） | 先 `PAM account management error: Socket operation on non-socket`（PAM 里 pam_systemd/审计要 `/dev/log`、`/run/systemd`），把 `/etc/pam.d/sudo` 换成 `pam_rootok`+`pam_permit` 后变成 `sudo: effective uid is not 0, is /usr/bin/sudo on a file system with the 'nosuid' option set` | **本体修不好**：sudo 靠 setuid 提权，本域里 root 就是 Android 应用 uid，setuid 位不起作用。**但它不需要本体**——见下面的接法 |
 | `su` | `husk-su: password authentication is not available inside this container (only root may switch to another account)`（`runtime/crates/su/src/main.rs:238` 的策略） | **可以放开**：这是我们自己写的策略，而 guest 里的 uid 全部由 shim 模拟，husk→root 没有任何真实提权 |
 
 改法（0.0.39 内落地）：只允许切到 root，侧向切换仍拒绝。真机验证
 `su husk -c 'su -c id'` → `uid=0(root) gid=0(root)`。
+
+### 3.1 · sudo 接在 husk-su 上（同一个二进制，两套参数表）
+
+桌面里所有"要管理员"的按钮、apt 前端、第三方安装脚本都硬编码 `sudo`，光放开 `su`
+不够。做法不是修 sudo 本体（那条死路上面已经量过），而是让 `sudo` 变成 husk-su 的
+另一种拼写：`install-husk.sh` 把 `/usr/bin/sudo` 挪成 `sudo.shadow` 后软链到
+`husk-su`，`crates/su/src/main.rs` 按 `argv[0]`（或包装脚本带的 `HUSK_SUDO=1`）切到
+`parse_sudo`，按 sudo 的参数表解析：
+
+* 位置参数一律是命令，用户只来自 `-u/--user`；
+* `VAR=value` 在命令前是环境赋值，不进 argv；
+* 短选项可连写（`-Eu root`、`-Hn`）；`-i` 登录 shell、`-s` 当前 shell、`-l` 列策略、
+  `-v/-k/-K/-n/-S/-H` 接受但无操作（本来就没有密码）；
+* 保留 `SUDO_USER` / `SUDO_UID` / `SUDO_GID` / `SUDO_COMMAND`——脚本靠它们判断
+  "我是不是已经在特权上下文里"；`HUSK_SUDO` 在 exec 前从环境里删掉，避免漏给子进程。
+
+真机（RMX3357，husk 身份，2026-12-01 18:0x）：
+
+```
+$ su husk -c 'sudo id'
+uid=0(root) gid=0(root) groups=0(root),27(sudo)
+$ su husk -c 'sudo sh -c "id -u"; sudo sh -c "cat /etc/shadow | wc -l"'
+0
+27
+$ su husk -c 'sudo FOO=sudores env | grep -E "^FOO=|^SUDO_"'
+SUDO_USER=husk  SUDO_UID=1000  SUDO_GID=1000  SUDO_COMMAND=env  FOO=sudores
+$ su husk -c 'echo "echo shell-ok uid=$(id -u); exit" | sudo -s'
+shell-ok uid=0
+$ su husk -c 'sudo apt-get update -qq; echo rc=$?'
+rc=0
+$ su husk -c 'sudo -u nobody id'
+sudo: password authentication is not available inside this container (only root,
+or the account itself, may switch to a non-root account)   # 侧向切换仍拒
+$ su husk -c 'sudo'      # 无命令
+usage: sudo [-EHnS] [-u user] command [arg ...]            # rc=1
+```
+
+`sudo -s -c '…'` 也认（不是 sudo 的选项，但一堆脚本按 su 的肌肉记忆这么写）。
+
+两条接法都验过：软链形态（`usr/bin/sudo -> husk-su`）和包装脚本形态
+（`HUSK_SUDO=1 exec /usr/sbin/husk-su "$@"`，给已装好的树用 `install-su.sh` 补），
+行为一致。
 
 另外确认两件容易误判的事：
 

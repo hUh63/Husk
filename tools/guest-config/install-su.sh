@@ -23,4 +23,14 @@ for t in /usr/bin/su /usr/sbin/runuser; do
     chmod 755 "$t.husk.new"
     mv "$t.husk.new" "$t"
 done
+# sudo 走同一条路，但要用 sudo 的参数表，所以在包装脚本里带一个标记（shell 没有
+# `exec -a`，光靠 argv[0] 分不出来）。husk-su 读到它就把自己当 sudo 解析。
+S=$(command -v sudo 2>/dev/null || true)
+if [ -n "$S" ] && [ -f "$S" ] && { [ -L "$S" ] || ! head -n 2 "$S" 2>/dev/null | grep -q 'HUSK_SUDO'; }; then
+    [ -L "$S" ] || cp -f "$S" "$S.shadow"
+    printf '#!/bin/sh\nHUSK_SUDO=1 exec %s "$@"\n' "$BIN" > "$S.husk.new"
+    chmod 755 "$S.husk.new"
+    mv "$S.husk.new" "$S"
+    echo "sudo: installed (-> $BIN)"
+fi
 echo "su: installed"

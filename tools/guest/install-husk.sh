@@ -1261,6 +1261,21 @@ if [ -x "$HSBIN/husk-usermgr" ]; then
         [ -e "$p" ] && [ ! -L "$p" ] && { mv "$p" "$p.shadow"; echo "   $d/su -> husk-su (distro binary kept as su.shadow)"; }
     done
     ln -sf husk-su "$DEST/usr/bin/su" 2>/dev/null || true
+    # sudo: 桌面里"要管理员"的按钮、apt 前端、第三方安装脚本全都硬编码 sudo，
+    # 而它在这是结构性死路——sudo 靠 setuid 位把 euid 抬到文件属主，可这棵树
+    # 在 Android 侧整个都是一个 app uid，"root"只是 shim 报出来的身份，setuid
+    # 给不出任何新权限。PAM 全换成 pam_permit 之后它自己改口报
+    # `sudo: effective uid is not 0, is /usr/bin/sudo on a file system with the
+    # 'nosuid' option set` 并拒绝执行。所以把 sudo 也指向 husk-su：同一个
+    # 二进制按 argv[0] 切到 sudo 的参数表（见 crates/su/src/main.rs parse_sudo），
+    # 保留 SUDO_USER / SUDO_UID / SUDO_COMMAND 这些脚本真正会读的变量。
+    for d in usr/bin bin; do
+        p="$DEST/$d/sudo"
+        [ -e "$p" ] || continue
+        [ -L "$p" ] && continue
+        mv "$p" "$p.shadow" && echo "   $d/sudo -> husk-su (distro binary kept as sudo.shadow)"
+    done
+    ln -sf husk-su "$DEST/usr/bin/sudo" 2>/dev/null || true
 fi
 if [ -x "$HSBIN/husk-ldconfig" ]; then
     for d in usr/sbin sbin; do

@@ -27,12 +27,16 @@
   拦截返回规范化 guest 路径，`interposed` 214→216。另有一半是出装：这棵 rootfs 只有 X11 的
   `libvclplug_genlo.so`，`libreoffice-gtk3` 只被 `libreoffice-gnome` Recommends，离线清单已补。
   真机 Writer 正常开窗、`soffice --version` 出 24.2.7.2。证据 `390-dladdr-realpath-libreoffice-20261201`。
-- 2026-12-01：**桌面里能拿到 root 了**。之前 `su` 从 husk(1000) 直接被拒
-  （"password authentication is not available inside this container"），而 `sudo` 这条路根本走不通：
+- 2026-12-01：**桌面里能拿到 root 了，`sudo` 也通了**。之前 `su` 从 husk(1000) 直接被拒
+  （"password authentication is not available inside this container"），而 `sudo` 本体这条路根本走不通：
   它靠 setuid 提权，本域里 root 就是 Android 应用 uid，setuid 不起作用，PAM 修好后报
-  `effective uid is not 0`。所以放开 `su`：只有「切到 root」被允许，侧向切换（非 root→另一个非 root）
-  仍然拒绝。真机 `su husk -c 'su -c id'` → `uid=0(root)`。装包、改系统从此有入口。
-  证据 `391-comm-and-lo-canvas-20261201` §3。
+  `effective uid is not 0`。两步：①放开 `su`——只允许切到 root，侧向切换（非 root→另一个非 root）
+  仍拒绝；②`sudo` 不再用发行版本体，改成 husk-su 的另一种拼写（`/usr/bin/sudo` 软链到 `husk-su`，
+  按 `argv[0]` 走 sudo 的参数表，认 `-u/-E/-H/-i/-s/-l/-n/-k`、`VAR=value` 环境赋值和连写短开关，
+  并保留 `SUDO_USER/SUDO_UID/SUDO_GID/SUDO_COMMAND`）。桌面里那些"要管理员"的按钮、apt 前端、
+  第三方安装脚本从此不会一闪而过。真机：`su husk -c 'sudo id'` → `uid=0(root)`，
+  `sudo apt-get update` rc=0，`sudo sh -c 'cat /etc/shadow | wc -l'` → 27。
+  证据 `391-comm-and-lo-canvas-20261201` §3、§3.1。
 
 - 2026-12-01：**两条旧判断的勘误**。①总账与状态文档里曾写「guest 进程的 comm 全是
   `libld.so`、`pgrep -x` 失效」，是当时探针用错造成的错判：comm 早在 2026-11-23 就由
