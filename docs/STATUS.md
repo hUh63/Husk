@@ -1,6 +1,6 @@
 # 当前状态
 
-最后核验：2026-11-29（CST）
+最后核验：2026-12-01（CST）· 对应 `0.0.39`
 参考设备（两条 GPU 链各自的参考机）：
 
 - MediaTek：RMX3357 / MT6893 / Mali-G77 MC9 / Android 13 / kernel 4.19.191 / arm64 / 4 KiB 页
@@ -68,7 +68,7 @@ A-hw 的 11 条失败全部落在“没有人授权 + 宿主没有 socket”两�
 | 用户与组管理 | 已验证 | `husk-usermgr` / `husk-su` 替代不可用的发行版工具 |
 | 中文默认值 | 已验证 | 未显式设置 locale 时默认 `zh_CN.UTF-8`；显式英文值保留 |
 | GPU 默认值 | 已验证 | loader 从 `/etc/husk/gpu-env` 注入 ICD、Zink 和 GLES 设置；按芯片补丁走 `CHIP_PATCHES` |
-| 桌面会话（WD） | 高通已验证 | GNOME 46 + mutter 以 WD 后端在 Adreno 825 上跑桌面，2362×1080 完整上屏；天玑未开始，见 §5.2b |
+| 桌面会话（WD） | 两芯片已验证 | GNOME 46 + mutter 以 WD 后端在两条参考机上跑桌面：Adreno 825 2362×1080、动效在 GPU 上；Mali-G77 2400×1080、60.69 fps、连续 30 分钟、Xwayland 与输入/剪贴板正常（HuskWD evidence 378–380）。见 §5.2b |
 
 ## 4. 硬件接口
 
@@ -163,12 +163,13 @@ SurfaceFlinger 合成上屏，中间没有回读、没有 SHM 拷贝。
 
 | 项 | 结果 |
 |---|---|
-| 协议与后端 | 在 **HuskWD** 仓库（GPL-3.0），发布名 `HuskWD-<ver>-qcom`；本仓库只留 GPU 驱动侧 |
-| 参考机 | OPPO PLE110 / SM8735 / Adreno 825 / Android 16 / 2362×1080 横屏 |
+| 协议与后端 | 在 **HuskWD** 仓库（GPL-3.0）；同一份后端按设备节点选链（`/dev/mali0`→PanVK、`/dev/kgsl-3d0`→Turnip），本仓库只留 GPU 驱动侧 |
+| 参考机 | 高通 OPPO PLE110 / SM8735 / Adreno 825 / Android 16 / 2362×1080；天玑 RMX3357 / MT6893 / Mali-G77 MC9 / Android 13 / 2400×1080 |
 | 驱动链 | 源码构建 Turnip（evidence 371）+ zink；A825 按芯片补丁 `TU_DEBUG=sysmem`（evidence 376） |
 | 上屏 | 2362×1080 桌面完整上屏，dock/顶栏正常，动效运行在 GPU 上，不回落软件渲染 |
 | 验收 | **2026-11-29 真机验收：动效流畅、应用秒开**（用户结论，非本仓库仪表测量） |
-| 未验 | Adreno 长稳 soak、其他 Adreno 型号、天玑侧 WD（PanVK 链） |
+| 天玑侧 | 首帧上屏、Xwayland 与鼠标点击、剪贴板双向、连续 30 分钟 60.69 fps（HuskWD evidence 378–380） |
+| 未验 | Adreno 长稳 soak、其他 Adreno 型号、两条链的交叉机型 |
 
 ## 6. 与 PRoot 的现场对比
 
@@ -198,11 +199,11 @@ ls: files/rootfs-full/usr/lib/xorg/Xorg: No such file or directory
 因此：
 
 - Linux 用户态、设备桥和 GPU 默认值可以独立验收。
-- 桌面由应用侧集成：合成器（GNOME 46 + mutter 的 WD 后端）**已作为独立仓库 HuskWD 发布**
-  （`HuskWD-0.1.7-qcom`），由宿主 App 启动并把输出送进 Surface；Husk 运行资产本身不带
-  X server，也不带桌面合成器。
-- 呈现链路已定为 Wayland(WD)：合成器在 guest 内，Android 侧只做 dmabuf 上屏。高通端已真机
-  跑通（§5.2b）；天玑侧只换 GPU profile，尚未开始。X11 只作过渡，其宿主 DRI3 限制不再阻塞终态。
+- 桌面由应用侧集成：合成器（GNOME 46 + mutter 的 WD 后端）**已作为独立仓库 HuskWD 发布**，
+  由宿主 App 启动并把输出送进 Surface；Husk 运行资产本身不带 X server，也不带桌面合成器。
+- 呈现链路已定为 Wayland(WD)：合成器在 guest 内，Android 侧只做 dmabuf 上屏。**两端都已真机
+  跑通**（§5.2b）：高通 2362×1080、天玑 2400×1080，差别只在 GPU profile，不在呈现链。
+  X11 只作过渡，其宿主 DRI3 限制不再阻塞终态。
 - 不使用其他 App 或旧 PRoot 树的 X socket 冒充 Husk 的结果。
 
 ## 8. UNKNOWN / UNVERIFIED
@@ -213,7 +214,7 @@ ls: files/rootfs-full/usr/lib/xorg/Xorg: No such file or directory
 - 持续定位、后台定位、GNSS 原始测量；USB、蓝牙的完整链路。
 - 相机 DMABUF、通用 V4L2 controls、非整帧裁剪、真实 Camera2 的 GStreamer PTS、跨进程假 fd。
 - 窗口内容到 X server 的零拷贝（**仅 X11 过渡路径**；WD 链路无回读）。
-- 天玑侧的 WD 桌面（mtk 版未开始）；WD 的实现细节、验收与缺陷见 HuskWD 仓库（本仓库不重复记）。
+- WD 的实现细节、验收与缺陷见 HuskWD 仓库（本仓库不重复记）；两端共用同一套协议与后端。
 - 超过 300 秒的负载型 soak；现有 30 分钟为空载，GPU 有 300 秒四路并发探针。
 
 ## 9. 发布门禁

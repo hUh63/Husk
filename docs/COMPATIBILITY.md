@@ -44,13 +44,14 @@ A-hw `PASS=14 FAIL=0`、GPU 默认值 `PASS=9 FAIL=0`。离线树没有 apt inde
 | GL/EGL 经 Zink 落到 GPU | 可用，renderer `zink Vulkan 1.3(Mali-G77 MC9)`；GLES 上限 3.2（靠 `MESA_GLES_VERSION_OVERRIDE`，zink 默认只报 ES 2.0，真实应用未验） | evidence 156、182 |
 | 高通 KGSL 直开 `/dev/kgsl-3d0` | 可用，参考机 `Adreno 825`（OPPO PLE110 / SM8735 / Android 16） | 370、371 |
 | Turnip（KGSL 后端，源码构建） | 可用：`zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))`，GL 4.6 / GLES 3.2，`direct rendering: Yes` | 371 |
-| 高通桌面上屏（WD） | 可用：GNOME 46 + mutter 以 WD 后端在 Adreno 825 上跑 2362×1080 桌面，零回读上屏；真机验收动效流畅、应用秒开 | 376 + HuskWD `0.1.7-qcom` |
+| 桌面上屏（WD，高通） | 可用：GNOME 46 + mutter 以 WD 后端在 Adreno 825 上跑 2362×1080 桌面，零回读上屏；真机验收动效流畅、应用秒开 | 376 + HuskWD evidence 376 |
+| 桌面上屏（WD，天玑） | 可用：同一套后端在 Mali-G77 上跑 2400×1080 桌面，首帧上屏、Xwayland 与输入/剪贴板正常、连续 30 分钟 60.69 fps | HuskWD evidence 378–380 |
 | Adreno 825 GMEM 补丁 | 已启用：`CHIP_PATCHES` 只对 `adreno825` 加 `TU_DEBUG=sysmem` | 376、`docs/design/gpu-chip-patches.md` |
 | 高通 GL 吞吐 | glxgears 328×366、vblank off：607 / 997 / 940 FPS | 371 |
 | 高通壁纸/GL 客户端画面正确性 | 壁纸块状错色消失；GNOME 不再退出 139 | 371 |
 | 高通桌面窗口内容上屏 | **不可用**：宿主 X server 取不到 DRM 渲染节点，`DRI3 error: Could not get DRI3 device`，mutter 无法合成客户窗口；属宿主侧阻塞 | 371 §4 |
 | GPU 并发与长稳（无 X） | 4 路并发 × 300 s（Rust 门禁）：每路约 570–572 fps，fd 不变、RSS +244 kB、GL 错误 0；固定管线（即时模式 + 光照）320 fps | evidence 292、329 |
-| GPU 桌面上屏路径 | 正式形态是 WD：合成器在 guest 内、输出直送 Surface 的 dmabuf，零回读；已作为独立仓库 HuskWD 发布（`0.1.7-qcom`），高通参考机真机跑通。**Husk 运行资产本身不带 X server**，X11 窗口路径（需宿主 X server、DRI3 不可用、非零拷贝）只作过渡 | evidence 165、278、312、376 + HuskWD |
+| GPU 桌面上屏路径 | 正式形态是 WD：合成器在 guest 内、输出直送 Surface 的 dmabuf，零回读；在独立仓库 HuskWD，同一份后端按设备节点选链，两条参考机都真机跑通。**Husk 运行资产本身不带 X server**，X11 窗口路径（需宿主 X server、DRI3 不可用、非零拷贝）只作过渡 | evidence 165、278、312、376 + HuskWD 378–380 |
 
 不开 Zink 时 GL 落在 `llvmpipe`；开了 zink 但用发行版自带的 `panfrost_icd.json` 会
 `VK_ERROR_INCOMPATIBLE_DRIVER`，因为它要的是 DRM render node，本机只有 kbase。

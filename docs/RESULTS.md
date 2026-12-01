@@ -52,6 +52,28 @@
 同机 PRoot 9.79 s。`glxinfo -B`：**271–289 ms**（0.0.37 之前 4275 ms）。
 全部原始输出见 evidence 358；PanVK 2 秒热身补丁本身见 evidence 357。
 
+## 0.2. 0.0.39 真机验收（2026-12-01）
+
+本版主线是把两处「一直静默失效」的运行时行为修掉，再让两端桌面各自跑完验收。
+除特别标注外，下列结果都在天玑 RMX3357（Mali-G77 MC9 / Android 13）上跑出；高通行标注。
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 门禁 A（0.0.39 树） | `PASS=38 FAIL=0 SKIP=0` | `14-gate-a-acceptance.sh`，2026-12-01 |
+| 重复启动 | 20/20，每轮 11–13 s 起到 `gnome-shell`，force-stop 后残留 0，无 safe 标记 | 同上 |
+| 加载器读 guest 的 `ld.so.cache` | 只经缓存可见的 `libctest.so` 在 `/` 与 `/tmp` 都能 `dlopen`（`hello ct=7` / `dlopen ct=7`），缓存 1153 条 | `389-loader-ld-so-cache-20261201` |
+| `realpath` / `dladdr` | 软链照解，`dladdr` 交出规范化 guest 路径；`interposed` 214→216 | `390-dladdr-realpath-libreoffice-20261201` |
+| LibreOffice 24.2 | `soffice --version` 出 `24.2.7.2`，Writer 在 WD 会话开窗、GUI 正常 | 同上 |
+| LibreOffice 画布 GPU | **未达成**：画布走 Skia raster，进程内无 `libvulkan`；`main.xcd` 的 Skia schema 没有 Vulkan 项，强行 `SAL_FORCESKIA`+`SV_APP_SKIA_VULKAN` 也不加载 libvulkan | `391-comm-and-lo-canvas-20261201` §2 |
+| guest 进程 comm | `/proc/<pid>/comm` = `gnome-shell` / `dbus-daemon`，`pgrep -x gnome-shell` 命中；原「全是 libld.so」是探针错判 | `391-comm-and-lo-canvas-20261201` §1 |
+| 天玑 WD 桌面上屏 | 2400×1080 完整上屏，60.69 fps，连续 30 分钟；Xwayland、鼠标点击、剪贴板双向 | HuskWD evidence 378–380 |
+| 桌面音频双向 | guest 图里有 `Anland remote speaker`/`microphone`，`pw-top` R 2052 帧 quantum、ERR 0，麦克风回环 peak 413 | HuskWD evidence 385 |
+| 音视频同步 | 端到端 ~107 ms（原 ~192 ms），全程无累积漂移；残留 90 ms 是 HAL 地板 | HuskWD evidence 386 |
+| 浏览器内视频 | Firefox 161 上 H.264 与 VP9 都出画 | HuskWD 384 / Linuxhub 388 |
+| 视频播放（软解） | 1080p60 连播三遍不黑屏、无残影 | HuskWD 381 / 383 |
+| 相机桌面预览 | 720p 上限 + AE 30fps + 6 缓冲 + 只取最新帧，实测 28.93 fps；观感未复测 | 总账 H60（2026-11-30） |
+| VA 资产入库 | `husk_drv_video.so` / `libva_node_shim.so` / `libgstvaapi.so` / `vainfo` 随包，安装幂等（`va installed=2`）；`vainfo` 仍 SIGSEGV | 总账 H62 |
+
 ## 1. 最终发行树
 
 | 项目 | 结果 | 证据 |
@@ -136,16 +158,16 @@ Gate A 的 SKIP 是离线树没有 apt package index。没有把它算成 PASS�
 Husk 运行资产不包含 X server。最终树没有 `Xorg` / `Xvfb`，也没有自建 X11 socket；独立启动
 GNOME/**X11** 桌面为 **UNVERIFIED**，且受宿主 DRI3 限制。
 
-正式形态是 **WD**：合成器（GNOME 46 + mutter 的 WD 后端）随 HuskWD 仓库发布
-（`HuskWD-0.1.7-qcom`），由宿主 App 启动，输出直接进 Surface 的 dmabuf。高通参考机已真机跑通
-（§4）；天玑侧未开始。不得把其他 App 或旧 PRoot 树的 X socket 作为 Husk 结果。
+正式形态是 **WD**：合成器（GNOME 46 + mutter 的 WD 后端）随 HuskWD 仓库发布，由宿主 App 启动，
+输出直接进 Surface 的 dmabuf。两台参考机都已真机跑通（见 §0.2 的双芯片验收与 §4 的 GPU 明细）。不得把其他 App 或
+旧 PRoot 树的 X socket 作为 Husk 结果。
 
 详情：[evidence 312](design/evidence/312-x11-host-boundary-20261127.md)。
 
 ## 7. UNKNOWN
 
 - 16 KiB / 64 KiB 真机运行；
-- 天玑侧的 WD 桌面（只发 qcom 版，mtk 版未开始）；
+- 两条链的交叉机型（同一份 HuskWD 后端只在这两台参考机上验过）；
 - 其他 Android 版本、厂商 seccomp/SELinux；
 - 相机 DMABUF、通用 V4L2 controls、非整帧裁剪、真实 Camera2 的 GStreamer PTS、跨进程假 fd；
 - 持续定位、后台定位、GNSS 原始测量；USB、蓝牙完整链路；

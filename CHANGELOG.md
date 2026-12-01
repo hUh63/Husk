@@ -27,6 +27,16 @@
   拦截返回规范化 guest 路径，`interposed` 214→216。另有一半是出装：这棵 rootfs 只有 X11 的
   `libvclplug_genlo.so`，`libreoffice-gtk3` 只被 `libreoffice-gnome` Recommends，离线清单已补。
   真机 Writer 正常开窗、`soffice --version` 出 24.2.7.2。证据 `390-dladdr-realpath-libreoffice-20261201`。
+- 2026-12-01：**两条旧判断的勘误**。①总账与状态文档里曾写「guest 进程的 comm 全是
+  `libld.so`、`pgrep -x` 失效」，是当时探针用错造成的错判：comm 早在 2026-11-23 就由
+  shim 的 `name_once()` 改成程序名（`74d3e4e`、`b1e9d48`），2026-12-01 复核
+  `/proc/<pid>/comm` = `gnome-shell` / `dbus-daemon`，guest 内 `pgrep -x gnome-shell` 直接命中。
+  ②曾写「Ubuntu 24.04 的 LO 24.2 构建不带 Skia-Vulkan」，实际上 Vulkan 代码就在
+  `libskialo.so` 里（`vkCreateInstance`、`skgpu::VulkanInterface`、`sk_app::VulkanWindowContext`）；
+  真正挡住的是配置面——`main.xcd` 的 Skia schema 没有 Vulkan 项，强行
+  `SAL_FORCESKIA`+`SV_APP_SKIA_VULKAN` 起 Writer 也不会加载 `libvulkan`。画布仍是 Skia raster，
+  归 0.0.40。证据 `391-comm-and-lo-canvas-20261201`。
+
 - 2026-11-30：**loader 布局改为从输入 ELF 推导**，不再写死 `_dl_init`、`bl` 调用点与 shim 落位。
   `nr-tools embed` 按 16 字节指纹定位 `_dl_init`、扫描唯一 `bl` 调用点、按文件长度与最后一段
   vaddr 算 `f_base`/`v_base`；指纹或调用点缺失、出现歧义时拒绝构建。嵌入后清零

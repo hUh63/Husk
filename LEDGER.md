@@ -1,7 +1,7 @@
 # Husk 总账（Single Ledger）
 
 > 一份账，三源合并：`TODO-0.0.37.md`（218 框）、`docs/design/defect-ledger.md`（118 条）、
-> `docs/GOALS.md` v55（A/B/C）。生成于 2026-11-28，**只在工作区，不提交**。
+> `docs/GOALS.md` v55（A/B/C）。生成于 2026-11-28，2026-12-01 起随仓库提交（此前的「只在工作区」口径已作废）。
 >
 > 铁律：勾必须有证据编号（evidence 或门禁汇总行）；没证据写 ⬜；没硬件写 ❓；宿主侧写 ⛔。
 > 编译通过不算运行通过，静态检查不算真机验证。
@@ -405,7 +405,7 @@
 | 桌面音频双向通道 | ✅ 0.0.39（2026-12-01 真机） | 两芯片共同。根因不是缺 socket：①producer 侧 `meta_anland_audio_new()` 定义了从没被调用，PipeWire 图里没有 `anland-speaker`；②宿主 `wd_bridge.c` 从没读 `get_audio_fd()`。现在 guest 图里有 `Anland remote speaker`（默认 sink）与 `Anland remote microphone`，宿主用 AAudio 输出/输入流直接收发，`pw-top` R 2052 帧 quantum、ERR 0，吞吐 ≈190 KB/s 与 48k/2ch/S16 相符，麦克风回环 peak 413 / rms 48。静音 2 s 停流不占焦点。旧 PRoot 时期的 `module-pipe-sink` + `audio-relay` 旁路本轮弃用。证据：HuskWD evidence 385 |
 | 音视频同步 | 🟡 0.0.39（2026-12-01 已测，残留 90 ms） | 音频端到端 ~192 ms → **~107 ms**（guest quantum 2052→1024 帧、AAudio 缓冲 burst×2→burst×1、试 EXCLUSIVE），视频 ~17 ms，声音仍晚约 90 ms。量法：`AAudioStream_getTimestamp` 的 `written - pos`，全程恒为 85.3 ms → 无累积漂移。残留是 HAL 地板（`dumpsys media.audio_flinger` 全是 MIXER 线程、无 FastMixer），宿主压不动；quantum 512 试过能到 74.7 ms 但每 7 s 一次 ERR。下一步不是 delay 视频，而是让 producer 用 `SPA_PARAM_Latency` 上报真实延迟、由播放器自己补偿。证据：HuskWD evidence 386 |
 | 门禁 A 在 0.0.39 树上重跑 | ✅ 0.0.39（2026-12-01 真机 38/38） | `DEV=UKHMMB8PYTGECMNV ROOTFS=files/linux/distributions/ubuntu-24.04/rootfs` 直接跑 `14-gate-a-acceptance.sh`：PASS=38 FAIL=0 SKIP=0。第一次跑出 1 个 FAIL，是 `/data/user` 存在——那是我用 q.sh 手跑 `soffice`/gtk 时 HOME 还是 Android 的 app 目录，把 profile 写进了树里；删掉即 38/38。真实入口（`husk-session.sh`/`husk-desktop.sh`）都显式 `HOME=/root|/home/husk` |
-| 重复启动 20 次不进安全模式 | ✅ 0.0.39（2026-12-01 真机 20/20） | 每轮 `am force-stop` → 起 App → 等首页就绪 → 点「进入桌面」：gnome-shell 11–13 s 起来，force-stop 后残留进程 0，`tmp/runtime-husk` 里没有任何 safe 标记。注意量法：guest 进程的 comm 全是 `libld.so`（解释器名），`pgrep -x gnome-shell` 永远是 0，必须用 `pgrep -f gnome-shell`。见下面新登记的那条 |
+| 重复启动 20 次不进安全模式 | ✅ 0.0.39（2026-12-01 真机 20/20） | 每轮 `am force-stop` → 起 App → 等首页就绪 → 点「进入桌面」：gnome-shell 11–13 s 起来，force-stop 后残留进程 0，`tmp/runtime-husk` 里没有任何 safe 标记。量法：`pgrep -f gnome-shell`。原注解写「comm 全是 `libld.so`、`pgrep -x` 恒 0」是错判，2026-12-01 复核为 comm=`gnome-shell`、`pgrep -x` 可用（evidence 391 §1） |
 | 长稳脚本化采样 600 s 以上并留量化数字 | 🟡 | 观察口径已过：0.0.38 连续 30+ 分钟无崩，天玑 HuskWD evidence 380 §5 记 30 分钟 + 60.69 fps。仍缺脚本化 p95 与掉帧计数 |
 | rootfs 主体走全新装机端到端 | ⬜ 0.0.39 | 0.0.38 的 rootfs 是现树导出，没走装机流程 |
 | 只换加载器的 0.0.38 → 完整包 0.0.39 升级路径 | ⬜ 0.0.39 | 没实测 |
@@ -413,8 +413,8 @@
 | 办公软件 LibreOffice 打不开（`DeploymentException` / `X11 error`） | ✅ 0.0.39（2026-12-01 真机，evidence 390） | 两个运行时根因：①`realpath()` 对已带 rootfs 前缀的路径只剥前缀、不解析软链；②`dladdr()` 交出宿主路径和软链名，LO 拿它算 `$BRAND_BASE_DIR`，于是去找 `lib/aarch64-linux-gnu/unorc` 而真文件在 `program/`。shim 两处都修：realpath 走完整 chase；新增 `dladdr`/`dladdr1` 拦截，返回规范化后的 guest 路径。第三处是出装问题：rootfs 只装了 X11 的 `libvclplug_genlo.so`，`libreoffice-gtk3` 只被 `libreoffice-gnome` Recommends，离线清单已补。真机 Writer 起窗、GUI 正常；`soffice --version`、Firefox、apt、ldconfig 无回归 |
 | GTK4 `GSK_RENDERER` 当前值复核 | ⬜ 0.0.39 | evidence 186 是旧值 |
 | 软键盘删除键一次删两个字：`WdIme.sendKeyEvent` 不看 action，一次按键发两对 down/up | 🟡 0.0.39 已改，等软键盘真机复测 | 主仓库 `WdIme.kt:113`，上游 `SystemIME.java:293` 是按 action 分的；后端 `pressed_keys` 去重只丢连续同态，中间夹 up 拦不住。只在 App 侧改，运行时无需动 |
-| guest 进程的 comm 全是 `libld.so`，`pgrep -x` / `pkill -x` 全失效 | ⬜ 0.0.40 | 2026-12-01 实测：`ps -A` 里 45 个 guest 进程 comm 一律 `libld.so`（那是解释器名，程序名只在 cmdline）。后果：guest 内 `pgrep -x gnome-shell` 恒 0、`pkill -x` 打不中；我这轮的 20 次启动统计就因为用了 `-x` 错判了一半。修法：loader 起程序时 `prctl(PR_SET_NAME, basename)`，只动 comm 不动 argv |
-| LibreOffice 画布 GPU 加速（Skia-Vulkan / VCL-OpenGL） | ⬜ 0.0.40 | 2026-12-01 判定：能起能画，但 `libskialo.so` 走 raster，进程里无 vulkan/EGL 映射；Ubuntu 24.04 的 LO 24.2 构建不带 Skia-Vulkan，VCL OpenGL 也已移除。要吃得换构建，单独一轮 |
+| guest 进程的 comm 是 `libld.so`，`pgrep -x` / `pkill -x` 失效 | ✅ 早于 0.0.39（2026-11-23 落地，2026-12-01 复核，evidence 391 §1） | 修法早就在 shim 里：`path-shim/src/lib.rs:1544` `name_once()` 从 `/proc/self/cmdline` 取被跑程序 basename 后 `prctl(PR_SET_NAME)`，`boot.rs:948` 在 guest 代码之前调用（`74d3e4e`/`b1e9d48`，当时证据 146）。2026-12-01 复核：`/proc/28225/comm`=`gnome-shell`、`/proc/28233/comm`=`dbus-daemon`，guest 内 `pgrep -x gnome-shell` 直接命中 28225。原「45 个进程全叫 libld.so」是探针错判，已更正 |
+| LibreOffice 画布 GPU 加速（Skia-Vulkan / VCL-OpenGL） | ⬜ 0.0.40 | 2026-12-01 实测（evidence 391 §2）：能起能画，画布走 Skia **raster**。原判「构建不带 Skia-Vulkan」不准——`libskialo.so` 里 Vulkan 代码在（`vkCreateInstance` 2 处、`skgpu::VulkanInterface`、`sk_app::VulkanWindowContext`、`Could not load vulkan library`）；真正挡住的是配置面：`main.xcd` 的 Skia schema 只有 `Skia`/`UseSkia`/`ForceSkia`/`ForceSkiaRaster`，**没有 Vulkan 项**。强行 `SAL_FORCESKIA=1 SV_APP_SKIA_VULKAN=1` 起 Writer，maps 里有 `libskialo.so` 但无 `libvulkan.so.1`；`SAL_FORCEGL=1`+`SAL_DISABLESKIA=1` 也无 `libGL`/`libEGL`，只剩 cairo（VCL OpenGL 这个构建里确实没了）。运行时侧无解（libvulkan 在树里、ICD 也在，问题不是可见性），要吃得换 LO 构建或在 LO 源码里开 Vulkan 平台分支——单独一轮 |
 | 指针加速曲线 / 手感 | ⛔ 不在 Husk | 归 WD 侧，按当前决定下次再弄 |
 | 视频播放黑屏 / 冻结 / 指针残影 | ✅ | 2026-11-30 收口：HuskWD W31，在飞帧 1500 ms 无 ack 主动丢会话重连；天玑真机 1080p60 连播三遍不黑屏、播放器关掉后画面逐张一致（evidence 381）。同源改动高通共用，高通机未复测 |
 | 浏览器内视频 | ✅ 2026-12-01 | Firefox 161 上 H.264（`MEDIA_CODEC_USED=video/avc`）与 VP9（`video/vp9`）都出画，画面经 WD 上屏正常；根因在应用侧库路径与媒体进程，与本仓库无关。证据：HuskWD `evidence 384`、Linuxhub `docs/design/evidence/388-firefox-media-20261201/`。真实站点与长稳未验 |

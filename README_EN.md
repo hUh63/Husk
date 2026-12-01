@@ -100,10 +100,14 @@ NDK=<ndk>/bin make dist
 - Nested exec, PTYs, signals and process views are covered by the device gates.
 - GPU direct access on two separate driver chains: Mali (kbase) through `/dev/mali0` with PanVK + Zink,
   and Adreno (KGSL) through `/dev/kgsl-3d0` with a source-built Turnip + Zink.
-  Adreno 825 renders correctly for wallpaper and GL clients, but client window content is still not
-  composited by the host X server (no DRM render node for DRI3) — an external blocker.
+  Desktop composition is done in the guest: GNOME 46 + mutter with the WD backend renders straight
+  into an Android `Surface` dmabuf (zero readback). Both reference devices run it end to end —
+  Adreno 825 at 2362×1080 and Mali-G77 at 2400×1080 (60.69 fps, 30 min). The old X11 window path
+  still hits the host DRI3 limit and is kept only as a transition.
 - Camera, audio, video, sensors and location are mediated interfaces, not direct device passthrough.
-- The X11 desktop, input injection and Surface presentation belong to the LinuxHub host application.
+- The compositor (the WD backend) lives in the separate HuskWD repository; the host application
+  launches the session and owns input injection and Surface presentation. The X11 path is a
+  transition, not the target.
 - Static ELF binaries and direct raw syscalls are not path-rewritten; Husk is not a security sandbox.
 
 The latest validated device results and known failures are in
