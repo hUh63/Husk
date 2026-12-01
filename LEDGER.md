@@ -409,7 +409,7 @@
 | 长稳脚本化采样 600 s 以上并留量化数字 | 🟡 | 观察口径已过：0.0.38 连续 30+ 分钟无崩，天玑 HuskWD evidence 380 §5 记 30 分钟 + 60.69 fps。仍缺脚本化 p95 与掉帧计数 |
 | rootfs 主体走全新装机端到端 | ⬜ 0.0.39 | 0.0.38 的 rootfs 是现树导出，没走装机流程 |
 | 只换加载器的 0.0.38 → 完整包 0.0.39 升级路径 | ⬜ 0.0.39 | 没实测 |
-| 加载器不读 rootfs 的 `ld.so.cache`：自带私有 `.so` 的应用必须软链进默认目录 | ⬜ 0.0.39 | 2026-12-01 定位。`ld-stage1.so` 是打过补丁的原版 glibc `ld.so`，而 cache 的读取发生在 path shim 装上之前，那一刻看到的是 Android 宿主的 `/etc/ld.so.cache`。实测：`ld.so.conf.d` + `husk-ldconfig` 能把 `/opt/firefox/libgkcodecs.so` 写进缓存（`ldconfig -p` 可见），但新进程仍报 `cannot open shared object file`。修法：shim 装好后按 `$NR_ROOTFS/etc/ld.so.cache` 复查一轮，失败退回现状；验完 Firefox / Chromium 系 / 普通 apt 应用三类再考虑设为默认。当前 Firefox 用三条软链兜底 |
+| 加载器不读 rootfs 的 `ld.so.cache`：自带私有 `.so` 的应用必须软链进默认目录 | ✅ 0.0.39（2026-12-01 真机，evidence 389） | 两处根因一起修：①`ld-stage1.so` 的 `_dl_load_cache_lookup` 直接 `bl` 读 `/etc/ld.so.cache`，不是 GOT 槽、又在 `_dl_init` 之前，路径 shim 拦不到——现在嵌入期定位那条字面量改指 `nr_read_rootfs_cache`，从 `NR_ROOTFS` 打开 guest 缓存、把 `/` 开头的值加前缀重写进匿名映射；②`husk-ldconfig` 条目按字节序升序写，加载器二分查找要 `_dl_cache_libcmp` 降序——补排序。实测 `/opt/cachetest/hello` 在 `/` 与 `/tmp` 都出 `hello ct=7`，`CDLL("libctest.so")` 出 `dlopen ct=7`，Firefox 161 正常，缓存 1153 条。未动：默认目录软链仍会被当候选；`/opt/firefox` 未进 `ld.so.conf.d`，三个私有库仍靠软链 |
 | GTK4 `GSK_RENDERER` 当前值复核 | ⬜ 0.0.39 | evidence 186 是旧值 |
 | 软键盘删除键一次删两个字：`WdIme.sendKeyEvent` 不看 action，一次按键发两对 down/up | ⬜ 0.0.39 | 主仓库 `WdIme.kt:113`，上游 `SystemIME.java:293` 是按 action 分的；后端 `pressed_keys` 去重只丢连续同态，中间夹 up 拦不住。只在 App 侧改，运行时无需动 |
 | 指针加速曲线 / 手感 | ⛔ 不在 Husk | 归 WD 侧，按当前决定下次再弄 |
