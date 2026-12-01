@@ -771,9 +771,8 @@ fn cache_read_site(ld: &Elf) -> usize {
             let mut adv = None;
             for k in 1..=3usize {
                 let w2 = u32le(&ld.data, i + k * 4);
-                let add_imm = w2 & 0xFF80_0000 == 0x9100_0000
-                    && (w2 >> 5) & 0x1F == 0
-                    && w2 & 0x1F == 0;
+                let add_imm =
+                    w2 & 0xFF80_0000 == 0x9100_0000 && (w2 >> 5) & 0x1F == 0 && w2 & 0x1F == 0;
                 if add_imm {
                     let imm12 = ((w2 >> 10) & 0xFFF) as i64;
                     if page + imm12 == cache_str as i64 {
@@ -797,15 +796,29 @@ fn cache_read_site(ld: &Elf) -> usize {
                     j += 4;
                 }
                 if let Some(site) = bl {
-                    // mov x?, x0
                     // `mov xN, x0` = ORR Xd, XZR, Xm with Xm = x0; Rd is free.
-                    let after = u32le(&ld.data, site + 4);
-                    let cmn = u32le(&ld.data, site + 8);
-                    if after & 0xFFE0_FFE0 != 0xAA00_03E0 || (after >> 16) & 0x1F != 0 {
-                        die(format!("cache read at {site:#x}: no `mov xN, x0` after the bl"));
+                    // Not always the very next instruction: glibc 2.39 loads it
+                    // straight after the bl, glibc 2.35 (26.04 tree) puts an
+                    // `adrp x3, _rtld_global` in between, so scan a short
+                    // window instead of assuming offset +4.
+                    let mut mov_off = None;
+                    for k in 1..=3usize {
+                        let w2 = u32le(&ld.data, site + k * 4);
+                        if w2 & 0xFFE0_FFE0 == 0xAA00_03E0 && (w2 >> 16) & 0x1F == 0 {
+                            mov_off = Some(k);
+                            break;
+                        }
                     }
+                    let k = mov_off.unwrap_or_else(|| {
+                        die(format!(
+                            "cache read at {site:#x}: no `mov xN, x0` after the bl"
+                        ))
+                    });
+                    let cmn = u32le(&ld.data, site + (k + 1) * 4);
                     if cmn != 0xB100_041F {
-                        die(format!("cache read at {site:#x}: no `cmn x0, #1` (MAP_FAILED check)"));
+                        die(format!(
+                            "cache read at {site:#x}: no `cmn x0, #1` (MAP_FAILED check)"
+                        ));
                     }
                     cands.push(site);
                 }
@@ -838,7 +851,7 @@ fn writes_x0(w: u32) -> bool {
         | 0xF940_0000 // ldr x0, #imm
         | 0x9100_0000 // add x0, ..
         | 0xD280_0000 // movz (64-bit)
-    ) || w & 0xFFFF_FC1F == 0xAA00_03E0 // mov x0, xM
+    ) || w & 0xFFE0_FFE0 == 0xAA00_03E0 // mov x0, xM
 }
 
 fn embed(shim_path: &str, loader_path: &str, hook_path: &str, out_path: &str) -> EmbedSummary {

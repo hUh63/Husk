@@ -91,7 +91,15 @@ unsafe fn sc(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usiz
 }
 
 unsafe fn open_ro(path: *const u8) -> CInt {
-    sc(SYS_OPENAT, AT_FDCWD, path as usize, O_RDONLY | O_CLOEXEC, 0, 0, 0) as CInt
+    sc(
+        SYS_OPENAT,
+        AT_FDCWD,
+        path as usize,
+        O_RDONLY | O_CLOEXEC,
+        0,
+        0,
+        0,
+    ) as CInt
 }
 
 unsafe fn close_(fd: CInt) {
@@ -165,7 +173,15 @@ unsafe fn rootfs_cache_path(buf: *mut u8, root_len: &mut usize) -> Option<usize>
     }
     let mut have = 0usize;
     while have < ENV_MAX {
-        let r = sc(SYS_PREAD64, fd as usize, envp.add(have) as usize, ENV_MAX - have, have, 0, 0);
+        let r = sc(
+            SYS_PREAD64,
+            fd as usize,
+            envp.add(have) as usize,
+            ENV_MAX - have,
+            have,
+            0,
+            0,
+        );
         if r <= 0 {
             break;
         }
@@ -227,7 +243,15 @@ unsafe fn read_whole(path: *const u8, sizep: *mut usize, prot: CInt) -> isize {
         let mode = u32_at(stp, STAT_MODE_OFF);
         let size = u64_at(stp, STAT_SIZE_OFF);
         if mode & S_IFMT == S_IFREG && size > 0 {
-            let p = sc(SYS_MMAP, 0, size as usize, (prot as usize) & 0x7, MAP_PRIVATE, fd as usize, 0);
+            let p = sc(
+                SYS_MMAP,
+                0,
+                size as usize,
+                (prot as usize) & 0x7,
+                MAP_PRIVATE,
+                fd as usize,
+                0,
+            );
             if p != MAP_FAILED {
                 *sizep = size as usize;
                 result = p;
@@ -248,8 +272,13 @@ unsafe fn read_whole(path: *const u8, sizep: *mut usize, prot: CInt) -> isize {
 /// a single forward pass can rewrite both the strings and the offsets - with an
 /// assertion at every step: the moment the file does not look like that, this
 /// returns `MAP_FAILED` and the loader keeps its previous behaviour.
-unsafe fn guest_cache(src: *const u8, size: usize, root: *const u8, root_len: usize,
-                      sizep: *mut usize) -> isize {
+unsafe fn guest_cache(
+    src: *const u8,
+    size: usize,
+    root: *const u8,
+    root_len: usize,
+    sizep: *mut usize,
+) -> isize {
     if size < HEADER + ENTRY {
         return MAP_FAILED;
     }

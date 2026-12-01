@@ -11753,8 +11753,12 @@ pub struct DlInfo {
 }
 
 type DlAddrFn = unsafe extern "C" fn(*const core::ffi::c_void, *mut DlInfo) -> CInt;
-type DlAddr1Fn =
-    unsafe extern "C" fn(*const core::ffi::c_void, *mut DlInfo, *mut *mut core::ffi::c_void, CInt) -> CInt;
+type DlAddr1Fn = unsafe extern "C" fn(
+    *const core::ffi::c_void,
+    *mut DlInfo,
+    *mut *mut core::ffi::c_void,
+    CInt,
+) -> CInt;
 
 static REAL_DLADDR: AtomicUsize = AtomicUsize::new(0);
 static REAL_DLADDR1: AtomicUsize = AtomicUsize::new(0);
@@ -11805,7 +11809,11 @@ unsafe fn fix_dli_fname(info: *mut DlInfo) {
     };
     g[gl] = 0;
     let mut rp = [0u8; PATH_MAX];
-    let ok = realpath_impl(g.as_ptr() as *const CChar, rp.as_mut_ptr() as *mut CChar, PATH_MAX);
+    let ok = realpath_impl(
+        g.as_ptr() as *const CChar,
+        rp.as_mut_ptr() as *mut CChar,
+        PATH_MAX,
+    );
     if ok.is_null() {
         // Not resolvable (deleted file, /proc magic). Fall back to the plain
         // prefix strip, which is still better than a host path.
