@@ -413,6 +413,7 @@
 | 办公软件 LibreOffice 打不开（`DeploymentException` / `X11 error`） | ✅ 0.0.39（2026-12-01 真机，evidence 390） | 两个运行时根因：①`realpath()` 对已带 rootfs 前缀的路径只剥前缀、不解析软链；②`dladdr()` 交出宿主路径和软链名，LO 拿它算 `$BRAND_BASE_DIR`，于是去找 `lib/aarch64-linux-gnu/unorc` 而真文件在 `program/`。shim 两处都修：realpath 走完整 chase；新增 `dladdr`/`dladdr1` 拦截，返回规范化后的 guest 路径。第三处是出装问题：rootfs 只装了 X11 的 `libvclplug_genlo.so`，`libreoffice-gtk3` 只被 `libreoffice-gnome` Recommends，离线清单已补。真机 Writer 起窗、GUI 正常；`soffice --version`、Firefox、apt、ldconfig 无回归 |
 | GTK4 `GSK_RENDERER` 当前值复核 | ⬜ 0.0.39 | evidence 186 是旧值 |
 | 软键盘删除键一次删两个字：`WdIme.sendKeyEvent` 不看 action，一次按键发两对 down/up | ⬜ 0.0.39 | 主仓库 `WdIme.kt:113`，上游 `SystemIME.java:293` 是按 action 分的；后端 `pressed_keys` 去重只丢连续同态，中间夹 up 拦不住。只在 App 侧改，运行时无需动 |
+| LibreOffice 画布 GPU 加速（Skia-Vulkan / VCL-OpenGL） | ⬜ 0.0.40 | 2026-12-01 判定：能起能画，但 `libskialo.so` 走 raster，进程里无 vulkan/EGL 映射；Ubuntu 24.04 的 LO 24.2 构建不带 Skia-Vulkan，VCL OpenGL 也已移除。要吃得换构建，单独一轮 |
 | 指针加速曲线 / 手感 | ⛔ 不在 Husk | 归 WD 侧，按当前决定下次再弄 |
 | 视频播放黑屏 / 冻结 / 指针残影 | ✅ | 2026-11-30 收口：HuskWD W31，在飞帧 1500 ms 无 ack 主动丢会话重连；天玑真机 1080p60 连播三遍不黑屏、播放器关掉后画面逐张一致（evidence 381）。同源改动高通共用，高通机未复测 |
 | 浏览器内视频 | ✅ 2026-12-01 | Firefox 161 上 H.264（`MEDIA_CODEC_USED=video/avc`）与 VP9（`video/vp9`）都出画，画面经 WD 上屏正常；根因在应用侧库路径与媒体进程，与本仓库无关。证据：HuskWD `evidence 384`、Linuxhub `docs/design/evidence/388-firefox-media-20261201/`。真实站点与长稳未验 |
