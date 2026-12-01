@@ -401,7 +401,7 @@
 |---|---|---|
 | 相机桌面预览帧率（逐帧刷新） | 🟡 已改，待看手感 | H60 已在 2026-11-30 处理：720p 上限 + AE 30fps 钉死 + 6 缓冲 + 只取最新帧 + UV 整块拷贝，实测 28.93 fps。Snapshot 观感与高通端复测未做 |
 | 标准 VA-API 1080p / High profile 停摆 | 🟡 呈现侧已收口，解码侧未走 | H61。2026-11-30：1080p60 High profile 播三遍不黑屏、无残留（HuskWD W31 + evidence 381），但那条链是 libav 软解，VA-API 解码路径本轮没跑 |
-| VA 资产进 dist 与 App assets（`husk_drv_video.so` / `libgstvaapi.so` / `vainfo`） | ⬜ 0.0.39 | H62，随 H61。只有走 VA 硬解才需要；软解路线不需要 |
+| VA 资产进 dist 与 App assets | ✅ 0.0.39（2026-12-01，H62 关闭） | 四份随包走：`vendor/va/` 里存 `husk_drv_video.so`、`libva_node_shim.so`、`libgstvaapi.so`、`vainfo`，附 PROVENANCE 与 SHA256SUMS；`make dist` 拷进 `dist/guest/`，`install-husk.sh` 按 SHA 校验落盘；App 侧 `assets/husk/va/` + `HuskRuntime.installVa()` 幂等安装（删掉两枚文件后重启实测 `ensureInstalled va installed=2`，哈希与 mode 都回填）。**只入库不切路线**：`vainfo` 在设备上仍 SIGSEGV（H61 OPEN），默认仍是软解 |
 | 桌面音频双向通道 | ✅ 0.0.39（2026-12-01 真机） | 两芯片共同。根因不是缺 socket：①producer 侧 `meta_anland_audio_new()` 定义了从没被调用，PipeWire 图里没有 `anland-speaker`；②宿主 `wd_bridge.c` 从没读 `get_audio_fd()`。现在 guest 图里有 `Anland remote speaker`（默认 sink）与 `Anland remote microphone`，宿主用 AAudio 输出/输入流直接收发，`pw-top` R 2052 帧 quantum、ERR 0，吞吐 ≈190 KB/s 与 48k/2ch/S16 相符，麦克风回环 peak 413 / rms 48。静音 2 s 停流不占焦点。旧 PRoot 时期的 `module-pipe-sink` + `audio-relay` 旁路本轮弃用。证据：HuskWD evidence 385 |
 | 音视频同步 | ⬜ 0.0.39 | 从未测过 |
 | 门禁 A 在 0.0.38 树上重跑 | ⬜ 0.0.39 | 现在还是 11-24 旧树 36/0 |
@@ -580,7 +580,7 @@
 | H59 | 硬件门禁 A-hw 在测试宿主上是“权限 + 桥”两件缺失，而此前只记成“没授权”：宿… | 权限侧 FIXED | evidence 366 §9：仅加 debug 变体的 … |
 | H60 | 相机预览能出画面，但**逐帧刷新、帧率极低**，桌面里不可用 | FIXED（观感待看） | 2026-11-30：根因是链上五个叠加项——1920×1080 每帧 3.1 MB、AE 没钉帧率导致弱光掉到十几帧、ImageReader 只有 3 个缓冲、取帧回放缓冲里的旧帧、NV12 的 UV 逐字节重建。改后实测 Camera2→NV12 28.94 fps、camera.sock 28.93 fps（husk evidence 382）；Snapshot 手感未验 |
 | H61 | 标准 VA-API 视频路径（gst-vaapi → vaapih264dec → bridge → MediaCodec）在 High profile 与 1080p 上停摆 | 🟡 已改，运行未验 | 2026-11-30 修掉 CPU 回读路径三处缺陷：读后释放、忽略 `info.offset`、双遍全帧拷贝；并让队列满时丢弃无人认领的帧解 PTS 死等。装机后 `video|bridge|LISTEN` 正常、无崩溃。1080p High 的帧率与画面未验，旧 A/B 见 evidence 367-video-va-ab；本次改动见 evidence 383 |
-| H62 | VA 相关资产只在设备 rootfs 里，**没进 dist tar、也没进 App … | OPEN | 2026-11-28 核对：dist/husk-arm64… |
+| H62 | VA 资产只在设备 rootfs 里，没进 dist tar、也没进 App assets | CLOSED | 2026-12-01：`vendor/va/` + `make dist` + `install-husk.sh` + `assets/husk/va/` + `HuskRuntime.installVa()` 四处齐了，真机删文件重启回填验证过 |
 | H63 | X11 → WD 迁移（换掉 X11 合成/呈现链路）：两端都交付 | CLOSED | 高通 husk evidence 373/374/376 + HuskWD `0.1.7-qcom`；天玑 HuskWD evidence 378/379/380 + `0.1.8` |
 
 ## 附 · Adreno 桌面「块状错色 / 窗口不合成」与 Mali 修补差异（2026-11-28 实测）

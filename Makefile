@@ -399,6 +399,15 @@ dist: preloads
 	@chmod 755 dist/guest/libhusk_v4l2.so
 	cp vendor/pipewire/libgstpipewire.so dist/guest/gstreamer-1.0/
 	@chmod 644 dist/guest/gstreamer-1.0/libgstpipewire.so
+# VA（硬解）资产：离线清单里没有 gstreamer1.0-vaapi / vainfo，husk 的 VA 驱动
+# 是本仓库自己的产物，不随包发就等于重新初始化后只剩软解。见 vendor/va/PROVENANCE.md。
+	@mkdir -p dist/guest/dri
+	cp vendor/va/husk_drv_video.so dist/guest/dri/
+	cp vendor/va/libva_node_shim.so dist/guest/
+	cp vendor/va/libgstvaapi.so dist/guest/gstreamer-1.0/
+	cp vendor/va/vainfo dist/guest/
+	@chmod 755 dist/guest/dri/husk_drv_video.so dist/guest/libva_node_shim.so dist/guest/vainfo
+	@chmod 644 dist/guest/gstreamer-1.0/libgstvaapi.so
 	cp tools/guest-config/husk-gpu-defaults.sh tools/guest-config/husk-look.override \
 	   tools/guest-config/husk-locale.sh tools/guest-config/fcitx5-profile \
 	   tools/guest-config/pulse-client-no-shm.conf tools/guest-config/pipewire.conf \

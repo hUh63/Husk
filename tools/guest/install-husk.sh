@@ -494,6 +494,39 @@ else
     echo "install-husk: guest/gstreamer-1.0/libgstpipewire.so missing; Snapshot may exit 139" >&2
 fi
 
+# 2b-2. VA（视频硬解）资产。
+#
+# 离线包里没有 gstreamer1.0-vaapi 也没有 vainfo，husk 的 VA 驱动是本仓库自己的
+# 产物，所以只能随包发（见 vendor/va/PROVENANCE.md）。这里只把文件放到位，
+# **不改任何默认解码配置**：H61 的 VA 解码链在 1080p / High profile 上还没验过，
+# vainfo 目前仍会 segfault，默认路线仍是软解。
+_va_install() {
+    _src=$1; _dst=$2; _mode=$3; _want=$4
+    [ -f "$_src" ] || return 0
+    _got=$(sha256sum "$_src" | cut -d' ' -f1)
+    [ "$_got" = "$_want" ] || {
+        echo "install-husk: bundled VA asset SHA mismatch: $_src ($_got)" >&2
+        exit 74
+    }
+    mkdir -p "$(dirname "$_dst")"
+    cp "$_src" "$_dst"
+    chmod "$_mode" "$_dst"
+    echo "   wrote ${_dst#$DEST/}"
+}
+_va_install "$HERE/guest/dri/husk_drv_video.so" \
+    "$DEST/usr/lib/aarch64-linux-gnu/dri/husk_drv_video.so" 755 \
+    64790599ee0242375b6a32ea1d8012c8d91eba1baa8aba9539814953bc9dd00f
+_va_install "$HERE/guest/libva_node_shim.so" \
+    "$DEST/usr/lib/aarch64-linux-gnu/libva_node_shim.so" 755 \
+    b0e2df3319034dbaa82727dd7794521c8a48c54156890a20ab806fc7ddfe57e0
+_va_install "$HERE/guest/gstreamer-1.0/libgstvaapi.so" \
+    "$DEST/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvaapi.so" 644 \
+    1a62d20f205cbf02b6c5499639a0f22f9b04f42c0ea34b47607663df006cdbcb
+_va_install "$HERE/guest/vainfo" \
+    "$DEST/usr/bin/vainfo" 755 \
+    db14307a3723b8b1a86e173a649688cddd9ffc0035f241da1d9878b6198103b3
+unset -f _va_install
+
 # 2b-1. DING announces itself by scanning /proc/<pid>/cmdline. Android hides some
 # host processes from the app UID, and the extension treats one EACCES as a fatal
 # init error: dock/DING/wallpaper never appear while gnome-shell looks healthy.
