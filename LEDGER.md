@@ -403,7 +403,7 @@
 | 标准 VA-API 1080p / High profile 停摆 | 🟡 呈现侧已收口，解码侧未走 | H61。2026-11-30：1080p60 High profile 播三遍不黑屏、无残留（HuskWD W31 + evidence 381），但那条链是 libav 软解，VA-API 解码路径本轮没跑 |
 | VA 资产进 dist 与 App assets | ✅ 0.0.39（2026-12-01，H62 关闭） | 四份随包走：`vendor/va/` 里存 `husk_drv_video.so`、`libva_node_shim.so`、`libgstvaapi.so`、`vainfo`，附 PROVENANCE 与 SHA256SUMS；`make dist` 拷进 `dist/guest/`，`install-husk.sh` 按 SHA 校验落盘；App 侧 `assets/husk/va/` + `HuskRuntime.installVa()` 幂等安装（删掉两枚文件后重启实测 `ensureInstalled va installed=2`，哈希与 mode 都回填）。**只入库不切路线**：`vainfo` 在设备上仍 SIGSEGV（H61 OPEN），默认仍是软解 |
 | 桌面音频双向通道 | ✅ 0.0.39（2026-12-01 真机） | 两芯片共同。根因不是缺 socket：①producer 侧 `meta_anland_audio_new()` 定义了从没被调用，PipeWire 图里没有 `anland-speaker`；②宿主 `wd_bridge.c` 从没读 `get_audio_fd()`。现在 guest 图里有 `Anland remote speaker`（默认 sink）与 `Anland remote microphone`，宿主用 AAudio 输出/输入流直接收发，`pw-top` R 2052 帧 quantum、ERR 0，吞吐 ≈190 KB/s 与 48k/2ch/S16 相符，麦克风回环 peak 413 / rms 48。静音 2 s 停流不占焦点。旧 PRoot 时期的 `module-pipe-sink` + `audio-relay` 旁路本轮弃用。证据：HuskWD evidence 385 |
-| 音视频同步 | ⬜ 0.0.39 | 从未测过 |
+| 音视频同步 | 🟡 0.0.39（2026-12-01 已测，残留 90 ms） | 音频端到端 ~192 ms → **~107 ms**（guest quantum 2052→1024 帧、AAudio 缓冲 burst×2→burst×1、试 EXCLUSIVE），视频 ~17 ms，声音仍晚约 90 ms。量法：`AAudioStream_getTimestamp` 的 `written - pos`，全程恒为 85.3 ms → 无累积漂移。残留是 HAL 地板（`dumpsys media.audio_flinger` 全是 MIXER 线程、无 FastMixer），宿主压不动；quantum 512 试过能到 74.7 ms 但每 7 s 一次 ERR。下一步不是 delay 视频，而是让 producer 用 `SPA_PARAM_Latency` 上报真实延迟、由播放器自己补偿。证据：HuskWD evidence 386 |
 | 门禁 A 在 0.0.38 树上重跑 | ⬜ 0.0.39 | 现在还是 11-24 旧树 36/0 |
 | 重复启动 20 次不进安全模式 | ⬜ 0.0.39 | 只跑到 10 次 |
 | 长稳脚本化采样 600 s 以上并留量化数字 | 🟡 | 观察口径已过：0.0.38 连续 30+ 分钟无崩，天玑 HuskWD evidence 380 §5 记 30 分钟 + 60.69 fps。仍缺脚本化 p95 与掉帧计数 |
