@@ -275,9 +275,7 @@ fn parse_sudo(prog: String) -> Opts {
                         } else {
                             match it.next() {
                                 Some(v) => v,
-                                None => {
-                                    die(&o.prog, &format!("option requires an argument: -{c}"))
-                                }
+                                None => die(&o.prog, &format!("option requires an argument: -{c}")),
                             }
                         };
                         match c {
@@ -300,7 +298,10 @@ fn parse_sudo(prog: String) -> Opts {
             if let Some(eq) = a.find('=') {
                 let (k, v) = (&a[..eq], &a[eq + 1..]);
                 let named = !k.is_empty()
-                    && k.chars().next().map(|c| c.is_ascii_alphabetic() || c == '_').unwrap_or(false)
+                    && k.chars()
+                        .next()
+                        .map(|c| c.is_ascii_alphabetic() || c == '_')
+                        .unwrap_or(false)
                     && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
                 if named {
                     o.envset.push((k.to_string(), v.to_string()));
@@ -406,7 +407,11 @@ fn main() {
     // 包装脚本装不了 `exec -a`，所以 HUSK_SUDO=1 也算（见 install-su.sh）。
     let is_sudo = prog == "sudo" || std::env::var_os("HUSK_SUDO").is_some();
     let o = if is_sudo {
-        let mut o = parse_sudo(if prog == "sudo" { prog.clone() } else { "sudo".to_string() });
+        let mut o = parse_sudo(if prog == "sudo" {
+            prog.clone()
+        } else {
+            "sudo".to_string()
+        });
         if o.list {
             println!(
                 "User {} may run the following commands on this container:\n    (ALL : ALL) ALL",
