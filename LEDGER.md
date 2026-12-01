@@ -402,7 +402,7 @@
 | 相机桌面预览帧率（逐帧刷新） | 🟡 已改，待看手感 | H60 已在 2026-11-30 处理：720p 上限 + AE 30fps 钉死 + 6 缓冲 + 只取最新帧 + UV 整块拷贝，实测 28.93 fps。Snapshot 观感与高通端复测未做 |
 | 标准 VA-API 1080p / High profile 停摆 | 🟡 呈现侧已收口，解码侧未走 | H61。2026-11-30：1080p60 High profile 播三遍不黑屏、无残留（HuskWD W31 + evidence 381），但那条链是 libav 软解，VA-API 解码路径本轮没跑 |
 | VA 资产进 dist 与 App assets（`husk_drv_video.so` / `libgstvaapi.so` / `vainfo`） | ⬜ 0.0.39 | H62，随 H61。只有走 VA 硬解才需要；软解路线不需要 |
-| 宿主 `audio-out.sock` 缺失，音频只算半通 | ⬜ 0.0.39（2026-12-01 复测：仍不通） | 两芯片共同。会话起来后 pipewire `20187` / wireplumber `20200` 都在，但 `pw-play` 报 `no target node available`——图里没有 sink；`pactl` 走 `/tmp/pulse/native` 直接 `Connection refused`；`/tmp/pipewire-0` 也没建（客户端默认路径找不到服务，要显式给 `PIPEWIRE_RUNTIME_DIR=/tmp/runtime-husk` 才连得上）。缺的就是宿主那条 audio-out 通道 |
+| 桌面音频双向通道 | ✅ 0.0.39（2026-12-01 真机） | 两芯片共同。根因不是缺 socket：①producer 侧 `meta_anland_audio_new()` 定义了从没被调用，PipeWire 图里没有 `anland-speaker`；②宿主 `wd_bridge.c` 从没读 `get_audio_fd()`。现在 guest 图里有 `Anland remote speaker`（默认 sink）与 `Anland remote microphone`，宿主用 AAudio 输出/输入流直接收发，`pw-top` R 2052 帧 quantum、ERR 0，吞吐 ≈190 KB/s 与 48k/2ch/S16 相符，麦克风回环 peak 413 / rms 48。静音 2 s 停流不占焦点。旧 PRoot 时期的 `module-pipe-sink` + `audio-relay` 旁路本轮弃用。证据：HuskWD evidence 385 |
 | 音视频同步 | ⬜ 0.0.39 | 从未测过 |
 | 门禁 A 在 0.0.38 树上重跑 | ⬜ 0.0.39 | 现在还是 11-24 旧树 36/0 |
 | 重复启动 20 次不进安全模式 | ⬜ 0.0.39 | 只跑到 10 次 |
