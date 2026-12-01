@@ -402,18 +402,19 @@
 | 相机桌面预览帧率（逐帧刷新） | 🟡 已改，待看手感 | H60 已在 2026-11-30 处理：720p 上限 + AE 30fps 钉死 + 6 缓冲 + 只取最新帧 + UV 整块拷贝，实测 28.93 fps。Snapshot 观感与高通端复测未做 |
 | 标准 VA-API 1080p / High profile 停摆 | 🟡 呈现侧已收口，解码侧未走 | H61。2026-11-30：1080p60 High profile 播三遍不黑屏、无残留（HuskWD W31 + evidence 381），但那条链是 libav 软解，VA-API 解码路径本轮没跑 |
 | VA 资产进 dist 与 App assets（`husk_drv_video.so` / `libgstvaapi.so` / `vainfo`） | ⬜ 0.0.39 | H62，随 H61。只有走 VA 硬解才需要；软解路线不需要 |
-| 宿主 `audio-out.sock` 缺失，音频只算半通 | ⬜ 0.0.39 | 两芯片共同 |
+| 宿主 `audio-out.sock` 缺失，音频只算半通 | ⬜ 0.0.39（2026-12-01 复测：仍不通） | 两芯片共同。会话起来后 pipewire `20187` / wireplumber `20200` 都在，但 `pw-play` 报 `no target node available`——图里没有 sink；`pactl` 走 `/tmp/pulse/native` 直接 `Connection refused`；`/tmp/pipewire-0` 也没建（客户端默认路径找不到服务，要显式给 `PIPEWIRE_RUNTIME_DIR=/tmp/runtime-husk` 才连得上）。缺的就是宿主那条 audio-out 通道 |
 | 音视频同步 | ⬜ 0.0.39 | 从未测过 |
 | 门禁 A 在 0.0.38 树上重跑 | ⬜ 0.0.39 | 现在还是 11-24 旧树 36/0 |
 | 重复启动 20 次不进安全模式 | ⬜ 0.0.39 | 只跑到 10 次 |
 | 长稳脚本化采样 600 s 以上并留量化数字 | 🟡 | 观察口径已过：0.0.38 连续 30+ 分钟无崩，天玑 HuskWD evidence 380 §5 记 30 分钟 + 60.69 fps。仍缺脚本化 p95 与掉帧计数 |
 | rootfs 主体走全新装机端到端 | ⬜ 0.0.39 | 0.0.38 的 rootfs 是现树导出，没走装机流程 |
 | 只换加载器的 0.0.38 → 完整包 0.0.39 升级路径 | ⬜ 0.0.39 | 没实测 |
+| 加载器不读 rootfs 的 `ld.so.cache`：自带私有 `.so` 的应用必须软链进默认目录 | ⬜ 0.0.39 | 2026-12-01 定位。`ld-stage1.so` 是打过补丁的原版 glibc `ld.so`，而 cache 的读取发生在 path shim 装上之前，那一刻看到的是 Android 宿主的 `/etc/ld.so.cache`。实测：`ld.so.conf.d` + `husk-ldconfig` 能把 `/opt/firefox/libgkcodecs.so` 写进缓存（`ldconfig -p` 可见），但新进程仍报 `cannot open shared object file`。修法：shim 装好后按 `$NR_ROOTFS/etc/ld.so.cache` 复查一轮，失败退回现状；验完 Firefox / Chromium 系 / 普通 apt 应用三类再考虑设为默认。当前 Firefox 用三条软链兜底 |
 | GTK4 `GSK_RENDERER` 当前值复核 | ⬜ 0.0.39 | evidence 186 是旧值 |
 | 软键盘删除键一次删两个字：`WdIme.sendKeyEvent` 不看 action，一次按键发两对 down/up | ⬜ 0.0.39 | 主仓库 `WdIme.kt:113`，上游 `SystemIME.java:293` 是按 action 分的；后端 `pressed_keys` 去重只丢连续同态，中间夹 up 拦不住。只在 App 侧改，运行时无需动 |
 | 指针加速曲线 / 手感 | ⛔ 不在 Husk | 归 WD 侧，按当前决定下次再弄 |
 | 视频播放黑屏 / 冻结 / 指针残影 | ✅ | 2026-11-30 收口：HuskWD W31，在飞帧 1500 ms 无 ack 主动丢会话重连；天玑真机 1080p60 连播三遍不黑屏、播放器关掉后画面逐张一致（evidence 381）。同源改动高通共用，高通机未复测 |
-| 浏览器内视频（B 站一类） | ⬜ 0.0.39 | 只有 Chrome 起到 ToS 界面，页面未加载完就中止，无数据（evidence 381 §6） |
+| 浏览器内视频 | ✅ 2026-12-01 | Firefox 161 上 H.264（`MEDIA_CODEC_USED=video/avc`）与 VP9（`video/vp9`）都出画，画面经 WD 上屏正常；根因在应用侧库路径与媒体进程，与本仓库无关。证据：HuskWD `evidence 384`、Linuxhub `docs/design/evidence/388-firefox-media-20261201/`。真实站点与长稳未验 |
 
 以下四项已收口，不再进 0.0.39：
 
