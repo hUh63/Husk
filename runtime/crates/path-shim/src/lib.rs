@@ -9,6 +9,9 @@
 mod boot;
 mod gpuenv;
 mod plan;
+// The loader's own `ld.so.cache` read, redirected at the guest's copy; see the
+// module header for why it cannot be done as an interposed symbol.
+mod rootcache;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::{

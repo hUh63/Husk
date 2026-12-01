@@ -540,12 +540,13 @@ const EXPECT_LOADER_BUILD: &str = "glibc aarch64 (layout derived from the file)"
 const SEG_ALIGN: u64 = 0x10000;
 
 /// Deliberately not interposed: our own entry points and compiler glue.
-const NOT_INTERPOSED: [&str; 7] = [
+const NOT_INTERPOSED: [&str; 8] = [
     "nr_boot",
     "nr_exec_argv",
     "nr_resolve_name",
     "nr_get_main_map",
     "nr_set_main_map",
+    "nr_read_rootfs_cache",
     "rust_eh_personality",
     "bcmp",
 ];
@@ -716,6 +717,128 @@ fn derive_layout(ld: &Elf) -> Layout {
         f_base,
         v_base,
     }
+}
+
+/// The `bl` inside `_dl_load_cache_lookup` that reads the cache file.
+///
+/// glibc reaches the cache through `_dl_sysdep_read_whole_file (LD_SO_CACHE, ..)`
+/// from inside `ld.so` itself - a direct call, not a GOT slot, so no interposed
+/// symbol can ever see it. It is located the same way the `svc` sites are: by
+/// pattern, and rejected unless the evidence is unambiguous.
+///
+/// The pattern is `adrp x0, <page>` / `add x0, x0, #<off>` composing the address
+/// of the `"/etc/ld.so.cache"` literal, followed by a `bl` within eight
+/// instructions. Two debug prints in the same loader also name that literal, but
+/// they build it in x1, so they are not candidates. After the `bl` the compiler
+/// moves the result out and compares it against -1: that pair is asserted too,
+/// because it is what proves the call returns an mmap'ed pointer.
+fn cache_read_site(ld: &Elf) -> usize {
+    let pat = b"/etc/ld.so.cache\0";
+    let mut lit: Option<u64> = None;
+    let mut i = 0usize;
+    while i + pat.len() <= ld.data.len() {
+        if &ld.data[i..i + pat.len()] == pat {
+            if lit.is_some() {
+                die("more than one \"/etc/ld.so.cache\" literal in the loader");
+            }
+            lit = Some(i as u64);
+        }
+        i += 1;
+    }
+    let cache_str = lit.unwrap_or_else(|| die("no \"/etc/ld.so.cache\" literal in the loader"));
+
+    let l0 = ld
+        .phdrs
+        .iter()
+        .find(|p| p.typ == PT_LOAD)
+        .unwrap_or_else(|| die("loader has no PT_LOAD"));
+    let end = (l0.vaddr + l0.filesz) as usize;
+    let mut cands: Vec<usize> = Vec::new();
+    let mut i = l0.vaddr as usize;
+    while i + 12 <= end {
+        let w = u32le(&ld.data, i);
+        // adrp x0, page
+        if w & 0x9F00_0000 == 0x9000_0000 && w & 0x1F == 0 {
+            let immlo = ((w >> 29) & 3) as i64;
+            let immhi = ((w >> 5) & 0x7FFFF) as i64;
+            let mut imm = (immhi << 2) | immlo;
+            if imm & (1 << 20) != 0 {
+                imm -= 1 << 21;
+            }
+            let page = ((i as i64) & !0xFFF) + (imm << 12);
+            // up to three instructions between the adrp and the add, none of
+            // which may write x0 (that would be a different string).
+            let mut adv = None;
+            for k in 1..=3usize {
+                let w2 = u32le(&ld.data, i + k * 4);
+                let add_imm = w2 & 0xFF80_0000 == 0x9100_0000
+                    && (w2 >> 5) & 0x1F == 0
+                    && w2 & 0x1F == 0;
+                if add_imm {
+                    let imm12 = ((w2 >> 10) & 0xFFF) as i64;
+                    if page + imm12 == cache_str as i64 {
+                        adv = Some(i + k * 4);
+                    }
+                    break;
+                }
+                if writes_x0(w2) {
+                    break;
+                }
+            }
+            if let Some(a) = adv {
+                let mut j = a + 4;
+                let mut bl = None;
+                while j < end && j < a + 4 + 8 * 4 {
+                    let wj = u32le(&ld.data, j);
+                    if wj & 0xFC00_0000 == 0x9400_0000 {
+                        bl = Some(j);
+                        break;
+                    }
+                    j += 4;
+                }
+                if let Some(site) = bl {
+                    // mov x?, x0
+                    // `mov xN, x0` = ORR Xd, XZR, Xm with Xm = x0; Rd is free.
+                    let after = u32le(&ld.data, site + 4);
+                    let cmn = u32le(&ld.data, site + 8);
+                    if after & 0xFFE0_FFE0 != 0xAA00_03E0 || (after >> 16) & 0x1F != 0 {
+                        die(format!("cache read at {site:#x}: no `mov xN, x0` after the bl"));
+                    }
+                    if cmn != 0xB100_041F {
+                        die(format!("cache read at {site:#x}: no `cmn x0, #1` (MAP_FAILED check)"));
+                    }
+                    cands.push(site);
+                }
+            }
+        }
+        i += 4;
+    }
+    if cands.len() != 1 {
+        die(format!(
+            "expected exactly one cache-read `bl`, found {}",
+            cands.len()
+        ));
+    }
+    cands[0]
+}
+
+/// Does this instruction write x0? Only the encodings glibc uses to load a
+/// constant address are covered - it is used to disqualify a candidate, never
+/// to accept one, so an unknown instruction is simply not a disqualifier.
+fn writes_x0(w: u32) -> bool {
+    let rd = w & 0x1F;
+    if rd != 0 {
+        return false;
+    }
+    matches!(
+        w & 0xFF80_0000,
+        0x5280_0000 // movz
+        | 0x7280_0000 // movk
+        | 0x1280_0000 // movn
+        | 0xF940_0000 // ldr x0, #imm
+        | 0x9100_0000 // add x0, ..
+        | 0xD280_0000 // movz (64-bit)
+    ) || w & 0xFFFF_FC1F == 0xAA00_03E0 // mov x0, xM
 }
 
 fn embed(shim_path: &str, loader_path: &str, hook_path: &str, out_path: &str) -> EmbedSummary {
@@ -1002,6 +1125,31 @@ fn embed(shim_path: &str, loader_path: &str, hook_path: &str, out_path: &str) ->
         &mut out,
         LD_START_BL,
         0x9400_0000 | (delta as u32 & 0x03FF_FFFF),
+    );
+
+    // --------------------------------------------- ld.so.cache -> the guest's ---
+    // The loader builds "/etc/ld.so.cache" itself and opens it with a direct
+    // call, so the shim's path mapping never sees it: the guest's cache is
+    // written by husk-ldconfig and never read (evidence 141). Repoint that one
+    // call at the shim, which resolves $NR_ROOTFS/etc/ld.so.cache and falls back
+    // to the literal when there is no root to speak of.
+    let cache_fn = shim_symbol("nr_read_rootfs_cache", &shim, dynsym, dynstr);
+    let cache_site = cache_read_site(&ld);
+    let cache_target = V_BASE + cache_fn;
+    let cdelta = (cache_target as i64 - cache_site as i64) / 4;
+    if cdelta < -(1 << 25) || cdelta >= (1 << 25) {
+        die("cache hook out of branch range");
+    }
+    if cache_target % 4 != 0 {
+        die("cache hook is not 4-byte aligned");
+    }
+    put_u32(
+        &mut out,
+        cache_site,
+        0x9400_0000 | (cdelta as u32 & 0x03FF_FFFF),
+    );
+    eprintln!(
+        "cache: bl {cache_site:#x} -> nr_read_rootfs_cache {cache_target:#x} (shim+{cache_fn:#x})"
     );
 
     // ---------------------------------------------------------- bss padding ---

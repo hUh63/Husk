@@ -511,12 +511,68 @@ fn elf_soname(path: &Path) -> Option<String> {
     }
 }
 
+/// glibc's `_dl_cache_libcmp` (`elf/dl-cache.c`).
+///
+/// The loader finds an entry with a **binary search** over the entry array, so
+/// the array has to be ordered by exactly this comparison: a run of digits is
+/// compared numerically, a digit sorts after any other byte, everything else is
+/// bytewise. `BTreeMap`'s `str` order is *not* that order - it puts `so.10`
+/// before `so.2` - and a cache written in it looks complete to `-p` (a linear
+/// walk) while silently hiding entries from the loader. Measured 2026-12-01 on
+/// RMX3357: husk's byte-ordered cache listed `libctest.so` in `-p` and the
+/// loader could not find it; re-sorting the same bytes with this function made
+/// it load.
+fn cache_libcmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() {
+        let c1 = a[i];
+        let c2 = if j < b.len() { b[j] } else { 0 };
+        if c1.is_ascii_digit() {
+            if c2.is_ascii_digit() {
+                let (mut v1, mut v2) = (0u64, 0u64);
+                while i < a.len() && a[i].is_ascii_digit() {
+                    v1 = v1 * 10 + (a[i] - b'0') as u64;
+                    i += 1;
+                }
+                while j < b.len() && b[j].is_ascii_digit() {
+                    v2 = v2 * 10 + (b[j] - b'0') as u64;
+                    j += 1;
+                }
+                if v1 != v2 {
+                    return v1.cmp(&v2);
+                }
+            } else {
+                return Ordering::Greater;
+            }
+        } else if c2.is_ascii_digit() {
+            return Ordering::Less;
+        } else if c1 != c2 {
+            return (c1 as i32).cmp(&(c2 as i32));
+        } else {
+            i += 1;
+            j += 1;
+        }
+    }
+    // `*p1 == '\0'`: glibc returns `*p1 - *p2`, i.e. negative while `b` has
+    // anything left.
+    let c2 = if j < b.len() { b[j] as i32 } else { 0 };
+    (-c2).cmp(&0)
+}
+
 /// Serialise the `glibc-ld.so.cache` 1.1 format: 48-byte header, 24-byte
-/// entries sorted by soname, then the string table.
+/// entries in descending `cache_libcmp` order, then the string table.
 fn write_cache(cache_path: &str, found: &BTreeMap<String, String>) -> std::io::Result<()> {
+    // DESCENDING, not ascending: `_dl_load_cache_lookup` binary-searches the
+    // entry array and its branch goes to the *lower* half when the name is
+    // greater, i.e. it expects the array to run from the largest soname down.
+    // glibc's own `ldconfig` writes it that way (measured: a cache of 1175
+    // entries sorted ascending by the same comparison is not found at all).
+    let mut ordered: Vec<(&String, &String)> = found.iter().collect();
+    ordered.sort_by(|a, b| cache_libcmp(b.0.as_bytes(), a.0.as_bytes()));
     let mut strings: Vec<u8> = Vec::new();
     let mut offsets: Vec<(u32, u32)> = Vec::with_capacity(found.len());
-    for (soname, path) in found {
+    for (soname, path) in ordered {
         let key = strings.len() as u32;
         strings.extend_from_slice(soname.as_bytes());
         strings.push(0);
