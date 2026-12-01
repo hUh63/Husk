@@ -109,3 +109,24 @@ ICD 也在，所以不是「找不到」）。
    `~/.config/libreoffice/4/.lock` 与 `4/user/.lock`。
 3. `/usr/bin/soffice` 是 shell 脚本，`/usr/lib/libreoffice/program/soffice.bin` 才是 ELF；
    用 loader 直接跑脚本会报 `invalid ELF header`。
+
+---
+
+## 3 · 桌面里为什么拿不到 root（2026-12-01 补测）
+
+会话以 `husk`(1000) 跑，两条提权路都不通：
+
+| 路 | 现象 | 结论 |
+|---|---|---|
+| `sudo` | 先 `PAM account management error: Socket operation on non-socket`（PAM 里 pam_systemd/审计要 `/dev/log`、`/run/systemd`），把 `/etc/pam.d/sudo` 换成 `pam_rootok`+`pam_permit` 后变成 `sudo: effective uid is not 0, is /usr/bin/sudo on a file system with the 'nosuid' option set` | **结构性不可用**：sudo 靠 setuid 提权，本域里 root 就是 Android 应用 uid，setuid 位不起作用 |
+| `su` | `husk-su: password authentication is not available inside this container (only root may switch to another account)`（`runtime/crates/su/src/main.rs:238` 的策略） | **可以放开**：这是我们自己写的策略，而 guest 里的 uid 全部由 shim 模拟，husk→root 没有任何真实提权 |
+
+改法（0.0.39 内落地）：只允许切到 root，侧向切换仍拒绝。真机验证
+`su husk -c 'su -c id'` → `uid=0(root) gid=0(root)`。
+
+另外确认两件容易误判的事：
+
+- 终端上面那两行不是错误，是 `/etc/bash.bashrc` 第 45–53 行给 `sudo` 组的登录提示
+  （`To run a command as administrator (user "root"), use "sudo <command>"`），纯文字，不拦任何操作。
+- 下载不需要 root：husk 身份下 `wget https://deb.debian.org/` 直接拿到 HTML；树里没有 `curl`，
+  有 `wget` 和 `apt-get`。需要写系统目录的操作（`apt install`）才需要 root。
