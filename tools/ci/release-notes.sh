@@ -1,8 +1,10 @@
 #!/bin/sh
 # Print one CHANGELOG section in the canonical GitHub Release body format.
 #
-# The release title is `Husk X.Y.Z`.  The page body starts with `## 概要`, never
-# with a repeated version heading or the project-wide introduction.  CHANGELOG
+# The release title is `Husk X.Y.Z`.  The page body starts with
+# `## 这一版是什么`, never with a repeated version heading or the project-wide
+# introduction.  (<= 0.0.38 used `## 概要`; that section sat directly above this
+# one and said the same thing twice, so 0.0.39 dropped it.)  CHANGELOG
 # subsections are promoted to level-two headings so every historical release can
 # use the same outline.
 set -eu
@@ -38,7 +40,7 @@ done
     }
 } | awk '
     BEGIN {
-        print "## 概要"
+        print "## 这一版是什么"
         print ""
         summary = 1
     }

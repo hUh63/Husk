@@ -104,10 +104,16 @@ while IFS="$(printf '\t')" read -r tag name first_line second_line h3_count dupl
         fail=1
     fi
 
-    if [ "$first_line" != "## 概要" ]; then
-        echo "release body must start with '## 概要': $tag has '$first_line'" >&2
-        fail=1
-    fi
+    # 0.0.39 起发布页对外的第一行改成「这一版是什么」：「概要」那一节和紧跟的
+    # 「这一版是什么」内容重复，用户读起来就是两段自述。老版本（<= 0.0.38）仍按
+    # 原样留在线上，所以两种首行都认，别的一律拒。
+    case "$first_line" in
+        '## 概要'|'## 这一版是什么') ;;
+        *)
+            echo "release body must start with '## 这一版是什么' (or '## 概要' on <= 0.0.38): $tag has '$first_line'" >&2
+            fail=1
+            ;;
+    esac
 
     if [ -z "$second_line" ]; then
         echo "release body has no version-specific summary: $tag" >&2

@@ -10,8 +10,8 @@ trap 'rm -f "$tmp"' EXIT HUP INT TERM
 sh tools/ci/release-notes.sh "$version" > "$tmp"
 
 first=$(sed -n '/[^[:space:]]/{p;q;}' "$tmp")
-if [ "$first" != "## 概要" ]; then
-    echo "release-notes test: first non-empty line is '$first', expected '## 概要'" >&2
+if [ "$first" != "## 这一版是什么" ]; then
+    echo "release-notes test: first non-empty line is '$first', expected '## 这一版是什么'" >&2
     exit 1
 fi
 
