@@ -234,12 +234,21 @@ fn main() {
 
     // Who is asking? The shim answers with the *fake* identity, so a session
     // started as a user sees its own uid and a root script sees 0.
+    //
+    // Switching *to* root is allowed from any account: inside this container
+    // root is not a privilege, it is the Android app uid the whole session
+    // already runs as, and the shim reports whatever uid the process was
+    // started with. Refusing it left a desktop session (uid 1000) with no way
+    // to install a package at all - `sudo` cannot work either, because it
+    // elevates through the setuid bit and this domain has no setuid root to
+    // elevate to (it answers "effective uid is not 0"). Only *lateral*
+    // switches stay refused, because those do change whose files you own.
     let me = unsafe { getuid() };
-    if me != 0 && me != entry.uid {
+    if me != 0 && entry.uid != 0 && me != entry.uid {
         fail(
             &prog,
             "password authentication is not available inside this container \
-             (only root may switch to another account)",
+             (only root, or the account itself, may switch to a non-root account)",
             1,
         );
     }
