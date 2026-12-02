@@ -1,7 +1,9 @@
 # 394 · 拦截面地图、屏蔽规则与信息通道（代码 + 真机，2026-12-03）
 
-- loader：`59773c63f48ed5b58c8b828364e70d8ca46cdb66c7f90cde90eb3ae055b5e2d4`
-  （1328640 B，rev 51，从当前 HEAD 重编）
+- loader（采集时）：`59773c63f4…`（1328640 B，rev 51，从当前 HEAD 重编）。
+  **这一版没出厂**：全新初始化后 gnome-shell 首帧 SIGSEGV（退出码 139），已于
+  12-03 07:0x 回退。出厂是 `eb7c16f5…`（同尺寸 = `e48863c^` 的树 + `stat()` errno 修复）。
+  拦截面本身不变，下面的地图 / 屏蔽规则 / 日志通道在 `eb7c16f5` 上同样成立。
 - 设备：RMX3357（天玑 MT6893，Mali-G77，Android 13，kernel 4.19.191，4 KiB 页），
   release 包 `com.linuxhub.myth`
 - 本文只写**这一版截图/命令能对上的东西**：拦了什么、屏蔽了什么、日志从哪出来。
@@ -79,7 +81,7 @@ dbus-daemon / pipewire / 任何用标准 helper 的守护进程**一条日志都
 |---|---|
 | `stat` 成功不再留 `errno=ENOENT` → dpkg/alternatives 恢复 | 证据 393 §5（`apt-get install node-babel7` 干净收尾、`babeljs-7` 7.20.7、真实转译可执行） |
 | 单次 `stat` 3.77 µs（同机同 harness，旧 loader 19.13 µs） | `docs/BENCHMARKS.md` §2026-12-03 复核 |
-| 桌面连续渲染无首帧 SIGSEGV | release 包 06:23 / 06:27 两次进桌面截图，壁纸/停靠栏/桌面图标/顶栏时钟都在走 |
+| 桌面渲染（**改判**） | 06:23 / 06:27 那两张截图跑的是**恢复出来的旧容器**，不是全新初始化。同一版 loader 在全新初始化的容器上首帧 SIGSEGV(139)，已回退 `eb7c16f5`——见 `LEDGER.md` §28 |
 | 裸 syscall 覆盖 20 个号 | 证据 384（`NR_NOCACHE=1` 关缓存可现场复现旧列） |
 
 ## 6 · 已知没做好的（归 0.0.40）
