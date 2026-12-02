@@ -5397,7 +5397,34 @@ pub unsafe extern "C" fn openat64(
     openat(dirfd, path, flags, mode)
 }
 
+/// 成功返回时**不能留下 errno**。
+///
+/// POSIX 只规定「失败时设置 errno」，glibc 的实现是成功后一个字节都不动，所以
+/// 调用方可以安全地把 errno 当哨兵用。dpkg 就是这么写的
+/// （`lib/dpkg` 的 `fsys_pathname_is_missing()`）：
+///
+/// ```c
+/// errno = 0;
+/// if (stat(root_pathname, &st) < 0 && errno != ENOENT) syserr(...);
+/// if (errno == ENOENT) return true;   /* ← 判定「不存在」看的是 errno */
+/// ```
+///
+/// 我们的实现内部会先探一次宿主路径（失败 ENOENT），再落到图里的真路径并成功，
+/// 结果 `stat()` 返回 0 却把 errno 留成 ENOENT。于是 dpkg 认定文件不存在：
+/// 2026-12-03 实测 `update-alternatives --install` 对**任何**路径都回
+/// "alternative path ... doesn't exist"，`node-babel7` 的 postinst 因此 exit 2，
+/// `apt install npm/node-*` 整串 configure 失败。`openat()` 早就是这么收尾的
+/// （见下面的 `entry_errno`），stat 这一组漏了。
 unsafe fn stat_like(path: *const CChar, st: *mut u8, flags: CInt) -> CInt {
+    let entry_errno = *__errno_location();
+    let r = stat_like_inner(path, st, flags);
+    if r >= 0 {
+        *__errno_location() = entry_errno;
+    }
+    r
+}
+
+unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt {
     if path.is_null() {
         return set_errno(14);
     }
@@ -8392,21 +8419,55 @@ pub unsafe extern "C" fn syscall(
         // 其余带路径的裸号。libc 层的对应入口已经被重定向到 shim，
         // 但任何自己发号的调用方（Rust nix、静态链接、部分 C 库）都绕开了
         // 那层重定向，只能在这里补。参数顺序按内核 ABI，不是 libc 的。
-        78 => readlinkat(a1 as CInt, a2 as *const CChar, a3 as *mut CChar, a4 as CSizet) as CLong,
+        78 => readlinkat(
+            a1 as CInt,
+            a2 as *const CChar,
+            a3 as *mut CChar,
+            a4 as CSizet,
+        ) as CLong,
         35 => unlinkat(a1 as CInt, a2 as *const CChar, a3 as CInt) as CLong,
         34 => mkdirat(a1 as CInt, a2 as *const CChar, a3 as CInt) as CLong,
         33 => mknodat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as u64) as CLong,
         36 => symlinkat(a1 as *const CChar, a2 as CInt, a3 as *const CChar) as CLong,
-        37 => linkat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as *const CChar, a5 as CInt) as CLong,
-        38 => renameat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as *const CChar) as CLong,
-        276 => renameat2(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as *const CChar, a5 as CInt) as CLong,
+        37 => linkat(
+            a1 as CInt,
+            a2 as *const CChar,
+            a3 as CInt,
+            a4 as *const CChar,
+            a5 as CInt,
+        ) as CLong,
+        38 => renameat(
+            a1 as CInt,
+            a2 as *const CChar,
+            a3 as CInt,
+            a4 as *const CChar,
+        ) as CLong,
+        276 => renameat2(
+            a1 as CInt,
+            a2 as *const CChar,
+            a3 as CInt,
+            a4 as *const CChar,
+            a5 as CInt,
+        ) as CLong,
         53 => fchmodat(a1 as CInt, a2 as *const CChar, a3 as CInt, 0) as CLong,
-        54 => fchownat(a1 as CInt, a2 as *const CChar, a3 as u32, a4 as u32, a5 as CInt) as CLong,
+        54 => fchownat(
+            a1 as CInt,
+            a2 as *const CChar,
+            a3 as u32,
+            a4 as u32,
+            a5 as CInt,
+        ) as CLong,
         88 => utimensat(a1 as CInt, a2 as *const CChar, a3 as *const u8, a4 as CInt) as CLong,
         45 => truncate(a1 as *const CChar, a2 as i64) as CLong,
         49 => chdir(a1 as *const CChar) as CLong,
         43 => statfs(a1 as *const CChar, a2 as *mut u8) as CLong,
-        281 => execveat(a1 as CInt, a2 as *const CChar, a3 as *const *const CChar, a4 as *const *const CChar, a5 as CInt) as CLong,
+        281 => execveat(
+            a1 as CInt,
+            a2 as *const CChar,
+            a3 as *const *const CChar,
+            a4 as *const *const CChar,
+            a5 as CInt,
+        ) as CLong,
         _ => syscall6(nr as usize, a1, a2, a3, a4, a5, a6) as CLong,
     }
 }
@@ -9199,6 +9260,23 @@ const SYS_STATX: usize = 291;
 
 #[no_mangle]
 pub unsafe extern "C" fn statx(
+    dirfd: CInt,
+    path: *const CChar,
+    flags: CInt,
+    mask: u32,
+    buf: *mut u8,
+) -> CInt {
+    // 同 stat_like：成功返回不留 errno（dpkg 的 fsys_pathname_is_missing 用
+    // `errno == ENOENT` 当「文件不存在」的判据，实测 statx 也会漏 ENOENT）。
+    let entry_errno = *__errno_location();
+    let r = statx_inner(dirfd, path, flags, mask, buf);
+    if r >= 0 {
+        *__errno_location() = entry_errno;
+    }
+    r
+}
+
+unsafe fn statx_inner(
     dirfd: CInt,
     path: *const CChar,
     flags: CInt,

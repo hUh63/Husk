@@ -663,9 +663,9 @@
 
 | # | 问题 | 状态 |
 |---|---|---|
-| C1 | `node-babel7` configure 失败：`/usr/bin/babeljs-7 不存在`，连带 npm 与一批 node-* 配置失败 | ⬜ 待复测 |
-| C2 | `update-alternatives` babeljs 组不存在、手动注册报候选路径不存在 | ⬜ 待复测 |
-| C3 | `babeljs-7` 符号链接目标 `babel.js` 引用的 `lib/babel.js` 缺失，实际只有 `lib/babel/` | ⬜ 待复测 |
+| C1 | `node-babel7` configure 失败：`/usr/bin/babeljs-7 不存在`，连带 npm 与一批 node-* 配置失败 | ✅ 2026-12-03 修（根因是 §27 的 errno，不是缺文件；`apt-get install -y node-babel7` → `Setting up node-babel7` 干净收尾） |
+| C2 | `update-alternatives` babeljs 组不存在、手动注册报候选路径不存在 | ✅ 2026-12-03 修（同一根因；`--install` rc=0，`babeljs`→7.20.7） |
+| C3 | `babeljs-7` 符号链接目标 `babel.js` 引用的 `lib/babel.js` 缺失，实际只有 `lib/babel/` | ✅ 误判（07:20 的 `@babel/cli` 本来就只有 `lib/babel/`，`babel.js` 是 `require("../lib/babel")` 目录入口；真实原因是 configure 没跑完，alternative 没建出来） |
 
 ### D. App 侧
 
@@ -774,3 +774,88 @@ A+B+C+D 改完 → 重编 `libld.so` → 重打 APK → **不动版本号**直�
 `dpkg -s bash`、`dpkg-query -W` 1048 个包、`node /tmp/z.js`、`npm -v 10.9.0`、
 `sudo -v`、相对路径整套（`echo>f → mv → ln -s → readlink → cat → chmod 640 → rm -rf`）
 全部通过；裸号用 ctypes 直接发号逐条验过。
+
+
+---
+
+## §27 2026-12-03 · `stat()` 成功却留下 `errno=ENOENT`：dpkg / alternatives 全线误判「文件不存在」
+
+### 现象
+
+`node-babel7` 的 postinst 每次都 exit 2：
+
+```
+update-alternatives: error: alternative path /usr/bin/babeljs-7 doesn't exist
+dpkg: error processing package node-babel7 (--configure): ... exit status 2
+```
+
+但 `/usr/bin/babeljs-7` **确实存在**（`ls -l` 看得到，`test -e` 为真）。而且
+`update-alternatives --install` 对**任何**路径都报不存在，包括 `/bin/nano`、
+`/usr/bin/python3.12`；`--display editor` 把所有既有 alternative 全标成「不存在，已移除」。
+
+### 根因
+
+dpkg 判断「文件不存在」看的是 **errno**，不是返回值
+（`lib/dpkg` 的 `fsys_pathname_is_missing()`）：
+
+```c
+errno = 0;
+if (stat(root_pathname, &st) < 0 && errno != ENOENT)
+    syserr(_("cannot stat file '%s'"), root_pathname);
+if (errno == ENOENT)
+    return true;              /* ← 判定「不存在」靠这一句 */
+```
+
+我们的 shim 内部会先探一次宿主路径（失败 `ENOENT`），再落到图里的真路径并成功，
+于是 `stat()` **返回 0，但 errno 留成 ENOENT**。dpkg 据此认定文件不存在 →
+`update-alternatives` 全线拒绝 → `node-babel7` 的 postinst 失败 → `apt install npm`
+以及一批 `node-*` 的 configure 全挂。
+
+实测（RMX3357，本机同一进程）：
+
+```
+libc.stat("/usr/bin/python3.12")  → ret=0  errno=2   ← 修前
+libc.stat("/usr/bin/python3.12")  → ret=0  errno=0   ← 修后
+libc.lstat / libc.statx 同上
+```
+
+`openat()` 早就在成功返回前恢复 `entry_errno`，stat 这一组漏了 —— 不是新 bug，
+是一直没被发现，因为绝大多数程序不看「成功时的 errno」。
+
+### 改法
+
+`path-shim`：`stat_like()` / `statx()` 拆成入口 + `_inner`，成功返回前把进入时的
+errno 原样写回。语义与 glibc 一致：成功不动 errno。改动只有两条 `memcpy` 级操作。
+
+### 数字（同机、同 harness、同 env，min of 3 × 2 万次）
+
+| 项 | 旧 loader `8ac037f4`（0.0.39 出厂） | 新 loader `59773c63` | |
+|---|---|---|---|
+| `stat` 绝对路径 | 19.13 µs | **3.77 µs** | 5.1× |
+| `stat` 相对路径 | 21.23 µs | **3.82 µs** | 5.6× |
+| 参考：裸 `getpid()` | 0.26 µs | 0.26 µs | — |
+
+差值不是来自 errno 那两条指令，而是因为出厂的 `8ac037f4` 是 §26/§22 之前的那版
+（父目录 fd 缓存、cwd 缓存、挂载表节流都没进去）。`922e88d8` 回退 loader 时退掉的是
+「快但会 SIGSEGV」的 `78b98b5e`，连带上表的优化一起退回了。这次的 `59773c63` 是
+**从当前 HEAD 重新编**的：优化在、errno 修在，RMX3357 真机桌面连续渲染正常
+（壁纸/停靠栏/桌面图标/顶栏时钟都在走），没有再出现 mutter 首帧 SIGSEGV。
+
+### 真机验收（RMX3357，release 包）
+
+| 项 | 结果 |
+|---|---|
+| `dpkg --configure -a` | 干净（无 `node-babel7` 报错） |
+| `apt-get install -y node-babel7` | `Setting up node-babel7 (7.20.15+ds1+~cs214.269.168-6build1)` |
+| `update-alternatives --install /usr/bin/zzalt zzalt /usr/bin/python3.12 70` | rc=0 |
+| `babeljs-7 --version` | `7.20.7 (@babel/core 7.20.12)` |
+| `babeljs --version`（走 alternatives 链） | `7.20.7` |
+| 真实转译 | `babeljs-7 /tmp/in.js -o /tmp/out.js` → 输出可被 `node` 执行 |
+| `node` / `npm` 回归 | `v22.11.0` / `10.9.0` |
+
+### 还没修的（同一条路的边角）
+
+`lstat()`/`stat()` 在**部分**符号链上仍会误报：`lstat /etc/alternatives/babeljs`
+回 ENOENT、`stat /usr/bin/babeljs` 回 ENOENT（`execve` 走链是好的，`babeljs`
+能正常启动；`update-alternatives --query` 会因此打一行 EINVAL 警告但不影响
+`--install`）。归 0.0.40 单独查，别在发版前动它。

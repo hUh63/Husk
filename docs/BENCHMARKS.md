@@ -181,43 +181,63 @@ llvmpipe = 渲染 2.01 + X 传输 18.12 + 回读 0（像素本来就在内存里
 里的 bionic Xorg，拿不到 `/dev/dri`/`/dev/dma_heap`，DRI3 停在 `Could not get DRI3 device`。
 做法与原始输出：[evidence 174](design/evidence/174-present-cost-split-20261125.md)。
 
-## 拦截层重写后的单次调用成本（2026-12-02）
+## 拦截层重写后的单次调用成本
 
-上面那张五轮轮转表是 2026-11-24 的口径，运行器、参数、热条件都没变，**没有重跑**。
-本节补的是另一件事：把路径拦截本身的开销拆开量。同一台 RMX3357、同一份 C 程序
-（`/tmp/b.c`，10 万次循环，`CLOCK_MONOTONIC` 取时，三次取中位数），只换拦截层。
+### 2026-12-03 复核（当前出厂 loader）
+
+同一台 RMX3357、同一份 guest 用户态、同一套 env（`NR_ROOTFS` / `NR_LD` /
+`NR_LIBRARY_PATH` / `NR_SIGSYS=enosys` / `GLIBC_TUNABLES=glibc.pthread.rseq=0`），
+只换 loader。harness 是 `python3` 循环 `os.stat()`，3 轮取最小值，每轮 2 万次；
+`os.getpid()` 作参考基准（它不碰路径，用来扣掉 Python 解释器的循环成本）。
+
+| 操作 | 出厂 `8ac037f4`（rev 50） | 当前 `59773c63`（rev 51） | 倍数 |
+|---|---:|---:|---:|
+| `stat` 绝对路径 | 19.13 µs | **3.77 µs** | 5.1× |
+| `stat` 相对路径 | 21.23 µs | **3.82 µs** | 5.6× |
+| `os.getpid()`（对照） | 0.26 µs | 0.26 µs | — |
+
+复现：把 [`tools/bench/device/bench-ld.sh`](../tools/bench/device/bench-ld.sh) 推到设备上，
+`sh /data/local/tmp/bench-ld.sh <loader>`（参数只有 loader 路径）。
+
+两件事要一起读：
+
+1. **`8ac037f4` 是回退版，不是优化版。** `922e88d8` 为了躲 mutter 首帧 SIGSEGV，
+   退回了「优化之前」的 loader，于是父目录 fd 缓存、cwd 缓存、挂载表节流一起没了。
+   这解释了 19 µs 这个数——它不是「优化后还剩 19 µs」，而是压根没带优化。
+2. **这次是从当前 HEAD 重编的 `59773c63`**：优化在（3.77 µs），errno 修复也在
+   （`stat()` 成功不再留 `ENOENT`，见证据 393）。RMX3357 真机 release 包桌面连续渲染
+   正常——壁纸、停靠栏、桌面图标、顶栏时钟都在走，没有再出现首帧 SIGSEGV。
+
+> 参数化说明：harness 与 2026-12-02 那轮不同（那轮是 C 程序 + `CLOCK_MONOTONIC`），
+> 两轮的绝对值**不要互相换算**，只在本轮内部比较「旧 loader → 新 loader」。
+
+### 2026-12-02 那一轮（C 程序口径，历史参考）
+
+同一台机、同一个 C 程序（`/tmp/b.c`，10 万次循环，三次取中位数），当时还没带
+`errno` 修复、也没经历过回退：
 
 | 操作 | 原生 bionic（无拦截） | Husk 旧 loader | Husk 新 loader |
 |---|---:|---:|---:|
-| `stat` 相对路径 | 0.77 µs | 36.0 µs | **5.78 µs** |
-| `stat` 绝对路径 | 0.53 µs | 31.6 µs | **5.49 µs** |
-| `open` 绝对路径 | 1.72 µs | ~16 µs | **10.0 µs** |
-| `access` | 0.84 µs | — | **6.31 µs** |
+| `stat` 相对路径 | 0.77 µs | 36.0 µs | 5.78 µs |
+| `stat` 绝对路径 | 0.53 µs | 31.6 µs | 5.49 µs |
+| `open` 绝对路径 | 1.72 µs | ~16 µs | 10.0 µs |
+| `access` | 0.84 µs | — | 6.31 µs |
 | `getpid`（对照） | 0.00 µs | 0.27 µs | 0.24 µs |
 
 - **原生一列**：同一份源码用 NDK `aarch64-linux-android28-clang -O2` 编成 bionic 程序，
   在 `adb shell` 里直接跑。这是这台机器上「一次系统调用 + 一次 libc」的物理下限。
-- **旧/新 loader 两列**：同一台机、同一个 guest 二进制。新 loader 之后的改动是
-  「裸 syscall 号 5 → 20」「fd→宿主路径 / 工作目录 / stat 父目录三份缓存」
-  「挂载表从每次重读改成按批重读」。
+- 每次 `stat` 经过的系统调用（`strace -c`）：**9 条 → 2 条**。旧的一侧是
+  readlinkat 9 / openat 7.5 / close 8.5 / fstat 4 / dup 3 / fcntl 3，全部花在
+  「readlink 定位 fd、readlink 取工作目录、重读 `/run/husk/mounts`、再逐段 open+fstat
+  判 symlink」；36 → 18.5 µs 是挂载表节流挣的，18.5 → 5.5 µs 是三份缓存挣的。
 
-每次 `stat` 经过的系统调用（`strace -c`）：**9 条 → 2 条**。旧的一侧是
-readlinkat 9 / openat 7.5 / close 8.5 / fstat 4 / dup 3 / fcntl 3，全部花在
-「readlink 定位 fd、readlink 取工作目录、重读 `/run/husk/mounts`、再逐段 open+fstat
-判 symlink」。
-
-36 → 18.5 µs 这一段是挂载表节流挣的（`NR_NOCACHE=1` 只关缓存、不关节流，可以现场复现
-18.5 那一列）；18.5 → 5.5 µs 这一段是三份缓存挣的。
-
-**对 PRoot 折算**：用 2026-11-24 同一台机的 `stat × 20,000`（proot 3,734 ms、旧 Husk 650 ms）
-折单次成本——proot **186.7 µs**、旧 loader 32.5 µs、新 loader **5.78 µs**。即新 loader ≈
+**对 PRoot 折算**（2026-11-24 同机 `stat × 20,000`：proot 3,734 ms、旧 Husk 650 ms）：
+单次 proot **186.7 µs**、旧 loader 32.5 µs、新 loader 5.78 µs —— 新 loader ≈
 **proot 的 1/32**、旧 loader 的 1/5.6，与「ptrace 往返 vs 进程内 GOT 调用」的机制一致。
 
-> ⚠️ **可用性修正**：这版新 loader（78b98b5e：stat 缓存 + 裸 syscall 5→20）打进 App 后
-> **gnome-shell/mutter 首帧必 SIGSEGV（退出码 139）**，真机换回 8ac037f4（rev 50）立刻正常。
-> 所以 5.78 µs 是**机制上限**，当前 App 已回退旧 loader；这条要修好首帧回归再算「已达成」。
-
-**还没砍的**：`open` 走 `pathop`，没有父目录缓存，仍在 10 µs，是现在最贵的一条。
+**还没砍的**：`open` 走 `pathop`，没有父目录缓存，仍是现在最贵的一条（~10 µs）。
 要加它得同时处理「创建 + 权限 + 归属」三条语义，单独一轮验证。
 
-原始输出与复现命令：[`design/evidence/bench-20261202-interception.md`](design/evidence/bench-20261202-interception.md)。
+拦截到底拦了什么、屏蔽了什么、调试信息从哪出来：见证据
+[`393-stat-errno-alternatives-20261203.md`](design/evidence/393-stat-errno-alternatives-20261203.md)
+与 [`394-interception-map-and-info-channel-20261203.md`](design/evidence/394-interception-map-and-info-channel-20261203.md)。

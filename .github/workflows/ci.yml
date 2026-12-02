@@ -269,7 +269,10 @@ jobs:
           set -eu
           DEB=libc6_2.39-0ubuntu8.12_arm64.deb
           WANT_DEB=2578bc27d4e077f5e93c283d2502bc693c516d9590a20a27840b548a4d436820
-          WANT_OUT=16d5ba2120c1a92c0c9cba62dd8ec244d29d5d30a733d4ac530be4fb1b92933f
+          # 2026-12-03 (evidence 393): the interpose table gained `syscall` (291/79/56/48/439
+          # route through the shim, so libuv's raw SYS_statx no longer lands on the host
+          # tree). Same stock input, same transform, one more hook -> new output pin.
+          WANT_OUT=49a8d4150510a263f572eb689b7e642253d9baafe38bb03b04c989e307ee8d45
           # Launchpad keeps the exact input bytes; both the deb and transformed
           # output are pinned so a mirror or URL change fails closed.
           curl -fsSL --retry 3 -o "$DEB" \

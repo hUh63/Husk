@@ -11,6 +11,17 @@
 
 ### 变更
 
+- 2026-12-03：**`stat()` 成功后不再留 `errno=ENOENT`，dpkg 恢复。** 之前 shim 内部先探一次
+  宿主路径（失败）、再落到图里真路径并成功，返回值是 0 但 errno 停在 ENOENT；dpkg 的
+  `fsys_pathname_is_missing()` 正是用 `errno == ENOENT` 判「文件不存在」，于是
+  `update-alternatives` 对**任何**路径都报 "doesn't exist"、把既有 alternative 全删掉，
+  `node-babel7` 的 postinst 因此 exit 2，`apt install npm` 和一批 `node-*` 的 configure 全挂。
+  现在 `stat()/lstat()/statx()/fstatat()` 成功返回前把进入时的 errno 写回（和 `openat()`
+  早就有的 `entry_errno` 一致）。真机：`apt-get install -y node-babel7` 干净收尾、
+  `babeljs-7 --version` → 7.20.7、真实转译产物能被 `node` 执行、`babeljs` 走 alternatives
+  链正常。顺带这一版 loader 是从当前 HEAD 重编的（父目录 fd 缓存/cwd 缓存/挂载表节流都在），
+  `stat` 绝对路径 19.13 → **3.77 µs**（同机同 harness），桌面连续渲染无 SIGSEGV。
+  证据 `393-stat-errno-alternatives-20261203`。
 - 2026-12-01：**加载器开始读 guest 自己的 `/etc/ld.so.cache`**。两处根因一起修：①
   `ld-stage1.so` 的 `_dl_load_cache_lookup` 直接 `bl` 读 `/etc/ld.so.cache`，不是 GOT 槽、
   又发生在 `_dl_init` 之前，路径 shim 拦不到，读到的是 Android 宿主那份；现在嵌入期按
