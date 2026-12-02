@@ -16,6 +16,7 @@ lstat64
 fstatat
 fstatat64
 statx
+syscall
 statfs
 statfs64
 fstatfs

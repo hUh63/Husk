@@ -1041,7 +1041,7 @@ unsafe fn self_lookup(base: usize, interp: usize, name: usize, len: usize) -> u6
 /// Path entry points whose libc.so.6 definition is redirected into the shim.
 /// Every one of these has a standalone implementation in the shim (raw syscalls
 /// plus runtime-core), so redirecting libc's internal callers cannot recurse.
-static BODY_PATCH: [&[u8]; 103] = [
+static BODY_PATCH: [&[u8]; 104] = [
     b"open",
     b"open64",
     b"openat",
@@ -1059,6 +1059,7 @@ static BODY_PATCH: [&[u8]; 103] = [
     b"fstatat",
     b"fstatat64",
     b"statx",
+    b"syscall",
     b"statfs",
     b"statfs64",
     b"fstatfs",

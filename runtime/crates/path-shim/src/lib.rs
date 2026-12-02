@@ -8093,6 +8093,40 @@ unsafe fn syscall5(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize) -
     ret
 }
 
+// ---------------------------------------------------------------------------
+// syscall: libuv (node), some Rust/Go runtimes and a few C libraries take the
+// raw syscall path for stat/open, which never enters libc's stat/fstatat/statx
+// stubs. Those calls skipped the shim and resolved their paths against the host
+// filesystem: node's `fs.statSync("/tmp/x.js")` answered ENOENT for a file that
+// sits right there in the rootfs, and that alone breaks module resolution for
+// every node script (npm, babel, Claude CLI). Route the path-carrying numbers
+// through the same entries libc uses and pass everything else straight through.
+#[no_mangle]
+pub unsafe extern "C" fn syscall(
+    nr: CLong,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+    a4: usize,
+    a5: usize,
+    a6: usize,
+) -> CLong {
+    match nr as i32 {
+        291 => statx(
+            a1 as CInt,
+            a2 as *const CChar,
+            a3 as CInt,
+            a4 as u32,
+            a5 as *mut u8,
+        ) as CLong,
+        79 => fstatat(a1 as CInt, a2 as *const CChar, a3 as *mut u8, a4 as CInt) as CLong,
+        56 => openat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as CInt) as CLong,
+        48 => faccessat(a1 as CInt, a2 as *const CChar, a3 as CInt, 0) as CLong,
+        439 => faccessat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as CInt) as CLong,
+        _ => syscall6(nr as usize, a1, a2, a3, a4, a5, a6) as CLong,
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn chmod(path: *const CChar, mode: CInt) -> CInt {
     chmod_target(AT_FDCWD, path, mode, true)
