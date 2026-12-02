@@ -637,3 +637,45 @@
 所以用户那次「包内核心文件被校验修改」还没定论，需要在**真实会话**里补三条：
 `apt-get update && apt-cache policy node-babel7`、`dpkg -V node-babel7`（看每行校验标记是 `??5` 还是 `d?`）、
 `ls -l /usr/share/nodejs/@babel/cli/lib/babel/index.js /usr/bin/babeljs`。不做这三条不下结论。
+
+## §23 2026-12-02 深夜 · 0.0.39 之后待修清单（Claude CLI 安装暴露的一串）
+
+按依赖顺序记，**A 不修，B/C 白补**。证据全部来自真机 RMX3357、调试包、正规会话环境（`NR_ROOTFS`+`NR_LD`+`NR_LIBRARY_PATH`+`NR_SIGSYS`+`GLIBC_TUNABLES`）。
+
+### A. 运行时（path-shim）
+
+| # | 问题 | 证据 | 状态 |
+|---|---|---|---|
+| A1 | node 的 stat 路径没映射，模块解析全废 | `/tmp/y.js` 存在，`fs.existsSync`→true、`fs.readFileSync`→正常，但 `fs.statSync`→`ENOENT`；`node /tmp/x.js`→`MODULE_NOT_FOUND` | ⬜ |
+| A2 | 裸 syscall 绕过 shim | ctypes：`libc.stat/fstatat/statx` 均 0（成功），`syscall(291,…)`/`syscall(79,…)` 均 -1 ENOENT（看到宿主路径） | ⬜ |
+
+### B. 镜像内容
+
+| # | 缺什么 | 证据 | 状态 |
+|---|---|---|---|
+| B1 | `curl` | `/usr/bin/curl` 不存在（有 wget/git） | ⬜ |
+| B2 | `npm` / `corepack` | dpkg 无 `npm`；`/usr/share/nodejs/npm`、`/usr/bin/npm`、`corepack` 全无 | ⬜ |
+| B3 | `ripgrep` | `/usr/bin/rg`、`/usr/bin/ripgrep` 都没有（Claude Code 依赖） | ⬜ |
+| B4 | APT 索引 | `/var/lib/apt/lists` 0 文件，`apt-cache policy` 只有 `/var/lib/dpkg/status` 100 优先 → 一切 `apt install` 都是 `Candidate: (none)` | ⬜ |
+| B5 | Node 22 | 镜像只有 `nodejs 18.19.1+dfsg-6ubuntu5`（noble 自带），apt 里没有 22 | ⬜ |
+
+### C. 包管理 / alternatives（疑似 A1 连带，修完 A 再复测，不先改）
+
+| # | 问题 | 状态 |
+|---|---|---|
+| C1 | `node-babel7` configure 失败：`/usr/bin/babeljs-7 不存在`，连带 npm 与一批 node-* 配置失败 | ⬜ 待复测 |
+| C2 | `update-alternatives` babeljs 组不存在、手动注册报候选路径不存在 | ⬜ 待复测 |
+| C3 | `babeljs-7` 符号链接目标 `babel.js` 引用的 `lib/babel.js` 缺失，实际只有 `lib/babel/` | ⬜ 待复测 |
+
+### D. App 侧
+
+| # | 问题 | 证据 | 状态 |
+|---|---|---|---|
+| D1 | 默认浏览器设成火狐会被顶掉 | `.config/mimeapps.list` 由我们每次启动重写（`DesktopDefaults.kt` profile 资产 + `LinuxContainerManager.kt:540/1179`），覆盖用户选择 | ⬜ |
+| D2 | 触摸板（已在 72e52604 里修，真机未复测） | `touchMode` 默认 `1` | ◐ |
+| D3 | 二级页面返回键（已在 72e52604 里修，真机未复测） | 顶层 BackHandler 补 FILE_TRANSFER/REPAIR/USB/LAN | ◐ |
+| D4 | 开声音视频卡顿（已在 72e52604 里修，真机未复测） | 音频 23 ms 分片 + 线程优先级 + 缓冲 0.25 s | ◐ |
+
+### 交付口径
+
+A+B+C+D 改完 → 重编 `libld.so` → 重打 APK → **不动版本号**直接替换 `myth-zeus` 资产 → 真机四条验收：`node /tmp/y.js` 跑通、`npm -v` 有返回、`apt install npm` 不再挂 babel、重启后默认浏览器仍是火狐。
