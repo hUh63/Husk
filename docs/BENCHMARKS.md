@@ -180,3 +180,36 @@ llvmpipe = 渲染 2.01 + X 传输 18.12 + 回读 0（像素本来就在内存里
 这一格同时是模型的自检。要消掉回读 + 传输只能走 dma-buf 直传，而这台机的 X server 是应用进程
 里的 bionic Xorg，拿不到 `/dev/dri`/`/dev/dma_heap`，DRI3 停在 `Could not get DRI3 device`。
 做法与原始输出：[evidence 174](design/evidence/174-present-cost-split-20261125.md)。
+
+## 拦截层重写后的单次调用成本（2026-12-02）
+
+上面那张五轮轮转表是 2026-11-24 的口径，运行器、参数、热条件都没变，**没有重跑**。
+本节补的是另一件事：把路径拦截本身的开销拆开量。同一台 RMX3357、同一份 C 程序
+（`/tmp/b.c`，10 万次循环，`CLOCK_MONOTONIC` 取时，三次取中位数），只换拦截层。
+
+| 操作 | 原生 bionic（无拦截） | Husk 旧 loader | Husk 新 loader |
+|---|---:|---:|---:|
+| `stat` 相对路径 | 0.77 µs | 36.0 µs | **5.78 µs** |
+| `stat` 绝对路径 | 0.53 µs | 31.6 µs | **5.49 µs** |
+| `open` 绝对路径 | 1.72 µs | ~16 µs | **10.0 µs** |
+| `access` | 0.84 µs | — | **6.31 µs** |
+| `getpid`（对照） | 0.00 µs | 0.27 µs | 0.24 µs |
+
+- **原生一列**：同一份源码用 NDK `aarch64-linux-android28-clang -O2` 编成 bionic 程序，
+  在 `adb shell` 里直接跑。这是这台机器上「一次系统调用 + 一次 libc」的物理下限。
+- **旧/新 loader 两列**：同一台机、同一个 guest 二进制。新 loader 之后的改动是
+  「裸 syscall 号 5 → 20」「fd→宿主路径 / 工作目录 / stat 父目录三份缓存」
+  「挂载表从每次重读改成按批重读」。
+
+每次 `stat` 经过的系统调用（`strace -c`）：**9 条 → 2 条**。旧的一侧是
+readlinkat 9 / openat 7.5 / close 8.5 / fstat 4 / dup 3 / fcntl 3，全部花在
+「readlink 定位 fd、readlink 取工作目录、重读 `/run/husk/mounts`、再逐段 open+fstat
+判 symlink」。
+
+36 → 18.5 µs 这一段是挂载表节流挣的（`NR_NOCACHE=1` 只关缓存、不关节流，可以现场复现
+18.5 那一列）；18.5 → 5.5 µs 这一段是三份缓存挣的。
+
+**还没砍的**：`open` 走 `pathop`，没有父目录缓存，仍在 10 µs，是现在最贵的一条。
+要加它得同时处理「创建 + 权限 + 归属」三条语义，单独一轮验证。
+
+原始输出与复现命令：[`design/evidence/bench-20261202-interception.md`](design/evidence/bench-20261202-interception.md)。

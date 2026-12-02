@@ -429,6 +429,9 @@ Apache License 2.0，见 [LICENSE](LICENSE)。第三方组件、glibc 构件与�
 ## 致谢
 
 Husk 的 path-shim 思路与早期验证受 [PRoot](https://proot-me.github.io/) 启发。两者实现不同：
-PRoot 在运行时逐条拦截路径 syscall，Husk 在装载时改写 GOT。基准与限制以
+PRoot 在运行时用 `ptrace` 逐条拦路径 syscall，Husk 在装载时改写 GOT —— 拦截本身是进程内
+调用，不产生上下文切换。真机拆开量过：同一台机、同一个 guest 二进制，`stat` 单次
+36.0 µs（旧 loader）→ 5.78 µs（20 个裸 syscall 号 + 三层路径缓存），系统调用 9 条 → 2 条；
+原生 bionic 在同一台机上是 0.53–0.77 µs。基准与限制以
 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)、[`docs/RESULTS.md`](docs/RESULTS.md) 和
 `docs/design/evidence/` 为准。
