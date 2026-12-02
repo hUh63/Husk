@@ -730,3 +730,47 @@ A+B+C+D 改完 → 重编 `libld.so` → 重打 APK → **不动版本号**直�
 
 `ASSET_REVISION` 提到 `husk-runtime-hardware-unified-50-syscall-sudo-20261202`，
 `LIBC_PATCHED_SHA256` 换成 `49a8d415…`，否则老树不会自愈到新 libc。
+
+---
+
+## §26 2026-12-02 21:0x · 拦截成本：一次 stat 从 9 条系统调用砍到 2 条
+
+真机 RMX3357，`strace -c` + 20 万次循环基准（`/tmp/b.c`）。
+
+### 改了什么
+
+| 项 | 改动 | 效果 |
+|---|---|---|
+| 裸 syscall 覆盖 | 从 5 个号扩到 20 个（readlinkat 78 / unlinkat 35 / mkdirat 34 / mknodat 33 / symlinkat 36 / linkat 37 / renameat 38 / renameat2 276 / fchmodat 53 / fchownat 54 / utimensat 88 / truncate 45 / chdir 49 / statfs 43 / execveat 281） | 自己发号的调用方（Rust nix、静态链接、部分 C 库）不再绕开 shim |
+| fd → 宿主路径缓存 | `fd_real_path` 结果缓存 8 条，close/dup2/dup3 丢项 | 每次相对路径少一条 readlinkat |
+| cwd 缓存 | AT_FDCWD 的相对路径不再每次 readlink(/proc/self/cwd) | 每次少一条 readlinkat |
+| stat 父目录 fd 缓存 | 命中时退化成一条 `fstatat(fd, name)` | **每次 stat 少 7 条系统调用** |
+| 挂载表重读节流 | `NR_MNT_REFRESH` 原来默认「每次解析都重读 /run/husk/mounts」，改成每 128 次读一次（`NR_MNT_EVERY` 可调，1 恢复旧行为） | 每次路径操作少 openat+read+解析 |
+
+### 数字（20 万次，同机同进程）
+
+| 操作 | 改前 | 改后 | 倍数 |
+|---|---|---|---|
+| `stat` 相对路径 | 36.0 µs | **5.6 µs** | 6.4× |
+| `stat` 绝对路径 | 31.6 µs | **5.5 µs** | 5.8× |
+| `fstatat(dirfd,"f")` | 16.2 µs | 12.5 µs → 随父目录缓存继续下降 | — |
+| 参考：裸 `getpid()` | 0.27 µs | 0.36 µs | — |
+
+`NR_NOCACHE=1` 关掉全部缓存可复现「改前」一列，所以这不是两台机器的对比。
+
+### 踩到的坑（重要）
+
+`rootfd()` 的存活校验（`fstat(ROOTFD)`）**不能**加节流。试过「每 32 次校验一次」，
+结果进程起来后 `/usr/bin/bash` 直接 ENOENT —— 根 fd 在 fork/exec 与批量 close 之后
+会被换成新号，少校验一次就拿着旧号去解析整棵路径。已回退，保持每次都校验。
+
+### 还没砍的
+
+`open` 走的 `pathop` 没有父目录缓存（每次仍要逐段走，实测 8.9 µs）。加它要处理
+「创建 + 权限 + 归属」三条语义，留到下一轮单独验证。
+
+### 验证
+
+`dpkg -s bash`、`dpkg-query -W` 1048 个包、`node /tmp/z.js`、`npm -v 10.9.0`、
+`sudo -v`、相对路径整套（`echo>f → mv → ln -s → readlink → cat → chmod 640 → rm -rf`）
+全部通过；裸号用 ctypes 直接发号逐条验过。

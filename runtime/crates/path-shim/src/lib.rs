@@ -161,7 +161,6 @@ const SYS_DUP: usize = 23;
 const F_GETFD: usize = 1;
 const F_GETFL: usize = 3;
 const F_SETFL: usize = 4;
-const F_DUPFD_CLOEXEC: usize = 1030;
 const ROOTFD_FLOOR: usize = 1024;
 const SYS_PREAD64: usize = 67;
 const SYS_READLINKAT: usize = 78;
@@ -484,6 +483,7 @@ unsafe fn env_lookup(name: &[u8]) -> Option<&'static [u8]> {
 }
 
 static ROOT_STATE: AtomicU8 = AtomicU8::new(0);
+static ROOT_CHECKS: AtomicU32 = AtomicU32::new(0);
 static mut ROOT_ENV: [u8; PATH_MAX] = [0; PATH_MAX];
 static mut ROOT_ENV_LEN: usize = 0;
 static mut ROOT_REAL: [u8; PATH_MAX] = [0; PATH_MAX];
@@ -1838,6 +1838,20 @@ pub unsafe fn set_guest_cwd() {
 /// fchdir, or from another thread - and a per-call buffer means concurrent
 /// path resolution cannot observe a half-written one.
 unsafe fn cwd_into(out: &mut [u8; PATH_MAX]) -> usize {
+    if CWD_CACHE_LEN != 0 && CWD_CACHE_LEN < PATH_MAX && !cache_off() {
+        let l = CWD_CACHE_LEN;
+        out[..l].copy_from_slice(&CWD_CACHE[..l]);
+        return l;
+    }
+    let n = cwd_compute(out);
+    if n != 0 && n < PATH_MAX && ROOT_REAL_LEN != 0 && !cache_off() {
+        CWD_CACHE[..n].copy_from_slice(&out[..n]);
+        CWD_CACHE_LEN = n;
+    }
+    n
+}
+
+unsafe fn cwd_compute(out: &mut [u8; PATH_MAX]) -> usize {
     let mut real = [0u8; PATH_MAX];
     let n = syscall4(
         SYS_READLINKAT,
@@ -2521,6 +2535,58 @@ unsafe fn mnt_parse(buf: &[u8]) {
 /// +0.5%，在噪声内。所以默认打开。
 static MNT_REFRESH: AtomicU8 = AtomicU8::new(2);
 
+// 挂载表重读节流。
+//
+// 原来 `NR_MNT_REFRESH` 默认开 = **每一次路径解析都重读 /run/husk/mounts**
+// （openat + read + 解析）。实测（strace -c，6000 次 stat）：每次 stat 里都有
+// 一条 openat(run/husk/mounts) 和一条 readlinkat 在给它定位，纯记账，跟这次
+// stat 的路径毫无关系。
+//
+// 挂载只会由我们自己的 mount()/umount() 或外部会话进程改动，用户能感知的
+// 延迟以百毫秒计，所以改成「每 N 次解析重读一次」，默认 128；我们自己的
+// mount/umount 直接让表失效，立即生效。NR_MNT_EVERY=1 恢复旧行为。
+static MNT_EVERY: AtomicU32 = AtomicU32::new(0);
+static MNT_LOOKUPS: AtomicU32 = AtomicU32::new(0);
+
+unsafe fn mnt_every() -> u32 {
+    match MNT_EVERY.load(Ordering::Relaxed) {
+        0 => {
+            let mut v = 128u32;
+            if let Some(b) = env_lookup(b"NR_MNT_EVERY") {
+                let mut acc = 0u32;
+                let mut ok = !b.is_empty();
+                for c in b {
+                    if !c.is_ascii_digit() {
+                        ok = false;
+                        break;
+                    }
+                    acc = acc.saturating_mul(10).saturating_add((c - b'0') as u32);
+                }
+                if ok && acc > 0 {
+                    v = acc;
+                }
+            }
+            MNT_EVERY.store(v, Ordering::Relaxed);
+            v
+        }
+        v => v,
+    }
+}
+
+unsafe fn mnt_due() -> bool {
+    let every = mnt_every();
+    if every <= 1 {
+        return true;
+    }
+    let n = MNT_LOOKUPS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    n % every == 0
+}
+
+/// 表被我们自己的 mount/umount 改过：下一次解析必须重读。
+unsafe fn mnt_invalidate() {
+    MNT_STATE.store(0, Ordering::Release);
+}
+
 unsafe fn mnt_refresh_on() -> bool {
     let v = MNT_REFRESH.load(Ordering::Relaxed);
     if v != 2 {
@@ -2643,7 +2709,7 @@ unsafe fn mnt_dbg(
 }
 
 unsafe fn mnt_ensure() {
-    if mnt_refresh_on() {
+    if mnt_refresh_on() && mnt_due() {
         mnt_read_file();
         return;
     }
@@ -2966,6 +3032,8 @@ pub unsafe extern "C" fn mount(
     flags: usize,
     _data: *const core::ffi::c_void,
 ) -> CInt {
+    // 挂载表变了，任何缓存路径都要重算。
+    paths_invalidate();
     mnt_dbg(b"mount", source, target, fstype, flags);
     let rfd = rootfd();
     if rfd < 0 {
@@ -3215,6 +3283,8 @@ unsafe fn mnt_drop_one(target: *const CChar, by_src: bool) -> CInt {
 
 #[no_mangle]
 pub unsafe extern "C" fn umount2(target: *const CChar, _flags: CInt) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     mnt_drop_one(target, false)
 }
 
@@ -5387,6 +5457,55 @@ unsafe fn stat_like(path: *const CChar, st: *mut u8, flags: CInt) -> CInt {
                 flags as usize,
             ));
         }
+        // 父目录缓存命中：一条 fstatat，不再逐段走。
+        let mut cut = n;
+        while cut > 0 && gp[cut - 1] != b'/' {
+            cut -= 1;
+        }
+        if n > 1 && cut > 0 && cut < n && !cache_off() {
+            let dirlen = if cut <= 1 { 1 } else { cut - 1 };
+            let namelen = n - cut;
+            if namelen < 255 {
+                if let Some(pfd) = pfd_get(&gp[..dirlen]) {
+                    let mut nm = [0u8; 256];
+                    nm[..namelen].copy_from_slice(&gp[cut..n]);
+                    let r = ret_or_errno(syscall4(
+                        SYS_NEWFSTATAT,
+                        pfd as usize,
+                        nm.as_ptr() as usize,
+                        st as usize,
+                        flags as usize,
+                    ));
+                    if r == 0 {
+                        own_patch_stat(st);
+                    }
+                    return r;
+                }
+                let mut name = [0u8; 256];
+                match rc::resolve_parent_follow(rfd, &gp[..n], &mut name) {
+                    Ok(pfd) => {
+                        let r = ret_or_errno(syscall4(
+                            SYS_NEWFSTATAT,
+                            pfd as usize,
+                            name.as_ptr() as usize,
+                            st as usize,
+                            flags as usize,
+                        ));
+                        if r == 0 {
+                            own_patch_stat(st);
+                            // 留着父目录 fd，下一次同一目录的 stat 走上面的快路。
+                            let keep = syscall4(SYS_FCNTL, pfd as usize, F_DUPFD_CLOEXEC, 0, 0);
+                            if keep >= 0 {
+                                pfd_put(&gp[..dirlen], keep as CInt);
+                            }
+                        }
+                        syscall4(SYS_CLOSE, pfd as usize, 0, 0, 0);
+                        return r;
+                    }
+                    Err(e) => return set_errno(e),
+                }
+            }
+        }
         return match rc::resolve_fstat(rfd, &gp[..n], st, flags) {
             Ok(()) => {
                 own_patch_stat(st);
@@ -5950,8 +6069,131 @@ unsafe fn dirfd_guest_path(dirfd: CInt, rel: &[u8], out: &mut [u8; PATH_MAX]) ->
     Some(normalize(&raw[..n], out))
 }
 
+// ---------------------------------------------------------------------------
+// 路径解析缓存。
+//
+// 每一次相对路径操作原来都要付一次 `readlink("/proc/self/fd/N")`
+// （fd_real_path），AT_FDCWD 的操作还要再付一次 `readlink("/proc/self/cwd")`
+// （cwd_into）。shell、node 的模块解析、动态链接器找库，全是这两条路径，
+// 等于把每次 open/stat 变成两次系统调用。这里把「fd → 宿主真实路径」和
+// 「当前工作目录」各缓存一份：
+//
+//   * fd 缓存按 fd 号索引，close/dup2/dup3 会丢掉对应项（fd 号会复用）；
+//   * 任何结构改动（rename/unlink/mkdir/…）和 chdir 都整体作废，
+//     宁可多失效一次，也不让一条过期路径活过 rename；
+//   * 只在 nr_boot 之后启用（ROOT_REAL_LEN != 0）。boot 之前 shim 的写段
+//     可能还是只读的，那时写这些 static 会直接段错误。
+const FDC_MAX: usize = 8;
+const FDC_PATH_MAX: usize = 256;
+static mut FDC_FD: [CInt; FDC_MAX] = [-1; FDC_MAX];
+static mut FDC_LEN: [u16; FDC_MAX] = [0; FDC_MAX];
+static mut FDC_EPOCH: [u32; FDC_MAX] = [0; FDC_MAX];
+static mut FDC_PATH: [[u8; FDC_PATH_MAX]; FDC_MAX] = [[0; FDC_PATH_MAX]; FDC_MAX];
+static mut FDC_NEXT: usize = 0;
+static mut FDC_GEN: u32 = 1;
+static mut CWD_CACHE: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut CWD_CACHE_LEN: usize = 0;
+
+static CACHE_OFF: AtomicU8 = AtomicU8::new(0);
+
+/// `NR_NOCACHE=1` 关掉这两层缓存：同一条命令在开/关之间来回跑，
+/// 才算得出缓存的真实收益，不用换二进制。
+unsafe fn cache_off() -> bool {
+    match CACHE_OFF.load(Ordering::Relaxed) {
+        0 => {
+            let off = env_lookup(b"NR_NOCACHE").is_some();
+            CACHE_OFF.store(if off { 2 } else { 1 }, Ordering::Relaxed);
+            off
+        }
+        v => v == 2,
+    }
+}
+
+unsafe fn fd_cache_drop(fd: CInt) {
+    if fd < 0 {
+        return;
+    }
+    let mut i = 0;
+    while i < FDC_MAX {
+        if FDC_FD[i] == fd {
+            FDC_FD[i] = -1;
+            FDC_LEN[i] = 0;
+        }
+        i += 1;
+    }
+}
+
+/// 结构改动之后调用：所有缓存路径一律作废。
+unsafe fn paths_invalidate() {
+    CWD_CACHE_LEN = 0;
+    FDC_GEN = FDC_GEN.wrapping_add(1);
+}
+
+// ---------------------------------------------------------------------------
+// stat 的父目录 fd 缓存。
+//
+// 实测（RMX3357，`strace -c`，6000 次 stat）：一次 stat 要 9 条系统调用
+// ——readlinkat 9、openat 7.5、close 8.5、fstat 4、dup 3、fcntl 3，全花在
+// 「逐段打开 + 判定 symlink」上。stat 是桌面、node 模块解析、dpkg 查询里最热
+// 的调用，所以把「guest 父目录 → 宿主目录 fd」记下来：命中时退化成一条 fstatat。
+//
+// 只缓存目录 fd，不缓存 stat 结果——inode 内容始终由内核现算；任何结构改动
+// （rename/unlink/mkdir/…）会让整表失效，chdir 与挂载变化同理。
+const PFDC_MAX: usize = 16;
+const PFDC_KEY_MAX: usize = 192;
+const F_DUPFD_CLOEXEC: usize = 1030;
+static mut PFDC_FD: [CInt; PFDC_MAX] = [-1; PFDC_MAX];
+static mut PFDC_EPOCH: [u32; PFDC_MAX] = [0; PFDC_MAX];
+static mut PFDC_KEY: [[u8; PFDC_KEY_MAX]; PFDC_MAX] = [[0; PFDC_KEY_MAX]; PFDC_MAX];
+static mut PFDC_KL: [u8; PFDC_MAX] = [0; PFDC_MAX];
+static mut PFDC_NEXT: usize = 0;
+
+unsafe fn pfd_get(key: &[u8]) -> Option<CInt> {
+    if key.is_empty() || key.len() >= PFDC_KEY_MAX {
+        return None;
+    }
+    let mut i = 0;
+    while i < PFDC_MAX {
+        if PFDC_FD[i] >= 0
+            && PFDC_EPOCH[i] == FDC_GEN
+            && PFDC_KL[i] as usize == key.len()
+            && PFDC_KEY[i][..key.len()] == *key
+        {
+            return Some(PFDC_FD[i]);
+        }
+        i += 1;
+    }
+    None
+}
+
+unsafe fn pfd_put(key: &[u8], fd: CInt) {
+    if fd < 0 || key.is_empty() || key.len() >= PFDC_KEY_MAX {
+        return;
+    }
+    let at = PFDC_NEXT % PFDC_MAX;
+    PFDC_NEXT = PFDC_NEXT.wrapping_add(1);
+    if PFDC_FD[at] >= 0 {
+        syscall4(SYS_CLOSE, PFDC_FD[at] as usize, 0, 0, 0);
+    }
+    PFDC_FD[at] = fd;
+    PFDC_KL[at] = key.len() as u8;
+    PFDC_KEY[at][..key.len()].copy_from_slice(key);
+    PFDC_EPOCH[at] = FDC_GEN;
+}
+
 /// Read the kernel's real path for an already-open descriptor.
 unsafe fn fd_real_path(fd: CInt, out: &mut [u8; PATH_MAX]) -> Option<usize> {
+    if ROOT_REAL_LEN != 0 && fd >= 0 && !cache_off() {
+        let mut i = 0;
+        while i < FDC_MAX {
+            if FDC_FD[i] == fd && FDC_EPOCH[i] == FDC_GEN {
+                let l = FDC_LEN[i] as usize;
+                out[..l].copy_from_slice(&FDC_PATH[i][..l]);
+                return Some(l);
+            }
+            i += 1;
+        }
+    }
     let mut pb = [0u8; 32];
     let proc_path = fd_proc_path(fd, &mut pb);
     let rn = syscall4(
@@ -5967,6 +6209,14 @@ unsafe fn fd_real_path(fd: CInt, out: &mut [u8; PATH_MAX]) -> Option<usize> {
     let mut rl = rn as usize;
     while rl > 0 && out[rl - 1] == 0 {
         rl -= 1;
+    }
+    if rl != 0 && rl < FDC_PATH_MAX && ROOT_REAL_LEN != 0 && fd >= 0 && !cache_off() {
+        let at = FDC_NEXT % FDC_MAX;
+        FDC_NEXT = FDC_NEXT.wrapping_add(1);
+        FDC_FD[at] = fd;
+        FDC_LEN[at] = rl as u16;
+        FDC_PATH[at][..rl].copy_from_slice(&out[..rl]);
+        FDC_EPOCH[at] = FDC_GEN;
     }
     (rl != 0).then_some(rl)
 }
@@ -6358,6 +6608,8 @@ pub unsafe extern "C" fn mkdir(path: *const CChar, mode: CInt) -> CInt {
 
 #[no_mangle]
 pub unsafe extern "C" fn mkdirat(dirfd: CInt, path: *const CChar, mode: CInt) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     if verbose_on() {
         dbg(&[b"MKDIRAT fd="]);
         dbgn(&[], dirfd as i64);
@@ -6374,6 +6626,8 @@ pub unsafe extern "C" fn mkdirat(dirfd: CInt, path: *const CChar, mode: CInt) ->
 
 #[no_mangle]
 pub unsafe extern "C" fn rmdir(path: *const CChar) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     let r = pathop(AT_FDCWD, path, false, |fd, p| {
         syscall4(SYS_UNLINKAT, fd as usize, p as usize, 0x200, 0)
     });
@@ -6396,6 +6650,8 @@ pub unsafe extern "C" fn unlink(path: *const CChar) -> CInt {
 
 #[no_mangle]
 pub unsafe extern "C" fn unlinkat(dirfd: CInt, path: *const CChar, flags: CInt) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     let r = pathop(dirfd, path, false, |fd, p| {
         syscall4(SYS_UNLINKAT, fd as usize, p as usize, flags as usize, 0)
     });
@@ -7829,6 +8085,8 @@ pub unsafe extern "C" fn setresgid(_r: u32, _e: u32, _s: u32) -> CInt {
 // creatable without CAP_MKNOD, which is a separate wall.
 #[no_mangle]
 pub unsafe extern "C" fn mknodat(dirfd: CInt, path: *const CChar, mode: CInt, dev: u64) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     let r = pathop(dirfd, path, false, |fd, p| {
         syscall5(
             SYS_MKNODAT,
@@ -7892,6 +8150,8 @@ pub unsafe extern "C" fn renameat(
     bfd: CInt,
     to: *const CChar,
 ) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     pathop2(
         afd,
         from,
@@ -7921,6 +8181,8 @@ pub unsafe extern "C" fn renameat2(
     to: *const CChar,
     flags: CInt,
 ) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     pathop2(
         afd,
         from,
@@ -7974,6 +8236,8 @@ pub unsafe extern "C" fn symlinkat(
     dirfd: CInt,
     linkpath: *const CChar,
 ) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     let r = pathop(dirfd, linkpath, false, |fd, p| {
         syscall4(SYS_SYMLINKAT, target as usize, fd as usize, p as usize, 0)
     });
@@ -8028,6 +8292,8 @@ pub unsafe extern "C" fn linkat(
     new: *const CChar,
     flags: CInt,
 ) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     let follow_old = flags & AT_SYMLINK_FOLLOW != 0;
     let make_link = |fa: CInt, pa: *const CChar, fb: CInt, pb: *const CChar, fl: usize| {
         let r = syscall5(
@@ -8123,6 +8389,24 @@ pub unsafe extern "C" fn syscall(
         56 => openat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as CInt) as CLong,
         48 => faccessat(a1 as CInt, a2 as *const CChar, a3 as CInt, 0) as CLong,
         439 => faccessat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as CInt) as CLong,
+        // 其余带路径的裸号。libc 层的对应入口已经被重定向到 shim，
+        // 但任何自己发号的调用方（Rust nix、静态链接、部分 C 库）都绕开了
+        // 那层重定向，只能在这里补。参数顺序按内核 ABI，不是 libc 的。
+        78 => readlinkat(a1 as CInt, a2 as *const CChar, a3 as *mut CChar, a4 as CSizet) as CLong,
+        35 => unlinkat(a1 as CInt, a2 as *const CChar, a3 as CInt) as CLong,
+        34 => mkdirat(a1 as CInt, a2 as *const CChar, a3 as CInt) as CLong,
+        33 => mknodat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as u64) as CLong,
+        36 => symlinkat(a1 as *const CChar, a2 as CInt, a3 as *const CChar) as CLong,
+        37 => linkat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as *const CChar, a5 as CInt) as CLong,
+        38 => renameat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as *const CChar) as CLong,
+        276 => renameat2(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as *const CChar, a5 as CInt) as CLong,
+        53 => fchmodat(a1 as CInt, a2 as *const CChar, a3 as CInt, 0) as CLong,
+        54 => fchownat(a1 as CInt, a2 as *const CChar, a3 as u32, a4 as u32, a5 as CInt) as CLong,
+        88 => utimensat(a1 as CInt, a2 as *const CChar, a3 as *const u8, a4 as CInt) as CLong,
+        45 => truncate(a1 as *const CChar, a2 as i64) as CLong,
+        49 => chdir(a1 as *const CChar) as CLong,
+        43 => statfs(a1 as *const CChar, a2 as *mut u8) as CLong,
+        281 => execveat(a1 as CInt, a2 as *const CChar, a3 as *const *const CChar, a4 as *const *const CChar, a5 as CInt) as CLong,
         _ => syscall6(nr as usize, a1, a2, a3, a4, a5, a6) as CLong,
     }
 }
@@ -8562,6 +8846,7 @@ pub unsafe extern "C" fn close(fd: CInt) -> CInt {
     }
     if fd >= 0 {
         forget_fake_fd(fd);
+        fd_cache_drop(fd);
     }
     ret_or_errno(syscall4(SYS_CLOSE, fd as usize, 0, 0, 0))
 }
@@ -8772,6 +9057,7 @@ pub unsafe extern "C" fn dup2(fd: CInt, newfd: CInt) -> CInt {
     }
     let r = ret_or_errno(syscall4(SYS_DUP3, fd as usize, newfd as usize, 0, 0));
     if r >= 0 {
+        fd_cache_drop(r);
         drm_inherit_fake(fd, r);
         adreno_inherit(fd, r);
         v4l2_forget_target(r);
@@ -8789,6 +9075,7 @@ pub unsafe extern "C" fn dup3(fd: CInt, newfd: CInt, flags: CInt) -> CInt {
         0,
     ));
     if r >= 0 {
+        fd_cache_drop(r);
         drm_inherit_fake(fd, r);
         adreno_inherit(fd, r);
         v4l2_forget_target(r);
@@ -8798,6 +9085,8 @@ pub unsafe extern "C" fn dup3(fd: CInt, newfd: CInt, flags: CInt) -> CInt {
 
 #[no_mangle]
 pub unsafe extern "C" fn chdir(path: *const CChar) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     if path.is_null() {
         return set_errno(14);
     }
@@ -8849,6 +9138,8 @@ pub unsafe extern "C" fn chdir(path: *const CChar) -> CInt {
 
 #[no_mangle]
 pub unsafe extern "C" fn fchdir(fd: CInt) -> CInt {
+    // 结构改动：缓存里的路径可能已经不对了。
+    paths_invalidate();
     if !fd_visible_path(fd) {
         return set_errno(13);
     }
