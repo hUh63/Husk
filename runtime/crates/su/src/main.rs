@@ -66,6 +66,10 @@ struct Opts {
     list: bool,
     /// sudo 允许 `VAR=value cmd`，这些赋值只进目标命令的环境。
     envset: Vec<(String, String)>,
+    /// sudo 的 `-v` / `-k` / `-K`：这套容器没有密码、也没有时间戳，校验必然成功，
+    /// 单独出现时只该安静退出 0。之前没有这个分支，脚本里的 `sudo -v` 会掉进
+    /// 「没给命令」的 usage 分支，安装器就把管理员验证判成失败。
+    validate: bool,
     prog: String,
 }
 
@@ -106,6 +110,7 @@ fn parse(prog: String) -> Opts {
         runshell: false,
         list: false,
         envset: Vec::new(),
+        validate: false,
         prog,
     };
     let mut it = std::env::args().skip(1).peekable();
@@ -194,6 +199,7 @@ fn parse_sudo(prog: String) -> Opts {
         runshell: false,
         list: false,
         envset: Vec::new(),
+        validate: false,
         prog,
     };
     let mut it = std::env::args().skip(1).peekable();
@@ -221,6 +227,7 @@ fn parse_sudo(prog: String) -> Opts {
                 "--shell" => o.runshell = true,
                 "--preserve-env" => o.preserve = true,
                 "--list" => o.list = true,
+                "--validate" | "--reset-timestamp" | "--remove-timestamp" => o.validate = true,
                 "--non-interactive" | "--stdin" | "--set-home" | "--reset-timestamp"
                 | "--remove-timestamp" | "--askpass" | "--background" | "--close-from"
                 | "--other-user" => {}
@@ -261,7 +268,9 @@ fn parse_sudo(prog: String) -> Opts {
                     'l' => o.list = true,
                     // 无参数的开关：-H 把 HOME 指向目标账号（我们本来就设），
                     // -n/-S 只影响密码提示，本来就没有；-b/-A/-P/-N 无意义。
-                    'H' | 'n' | 'k' | 'K' | 'S' | 'b' | 'A' | 'P' | 'N' | 'v' => {}
+                    'H' | 'n' | 'S' | 'b' | 'A' | 'P' | 'N' => {}
+                    // 没有密码也没有时间戳：validate/reset 一律成功即可。
+                    'v' | 'k' | 'K' => o.validate = true,
                     'V' => {
                         println!("Sudo version 1.9.15p5 (husk-su)");
                         std::process::exit(0);
@@ -427,6 +436,9 @@ fn main() {
                     o.argv.clear();
                 }
             } else if o.argv.is_empty() {
+                if o.validate {
+                    std::process::exit(0);
+                }
                 sudo_usage(&o.prog);
             }
         }
