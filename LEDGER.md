@@ -679,3 +679,16 @@
 ### 交付口径
 
 A+B+C+D 改完 → 重编 `libld.so` → 重打 APK → **不动版本号**直接替换 `myth-zeus` 资产 → 真机四条验收：`node /tmp/y.js` 跑通、`npm -v` 有返回、`apt install npm` 不再挂 babel、重启后默认浏览器仍是火狐。
+
+## §24 2026-12-02 深夜 · §23 的进展（真机已修，镜像尚未重打）
+
+| 项 | 结论 | 真机证据 |
+|---|---|---|
+| A1+A2 | **已修**（`1a0590b`）：shim 接管 libc `syscall()`，291/79/56/48/439 走路径映射；BODY_PATCH 与 libc-interpose.txt 同步加 `syscall`，构建期打进 guest libc | `/tmp/y.js`→OK(4B)、`/usr/bin/ls`→OK、`/data/local/tmp/gr.sh`→ENOENT（宿主路径不可见）、`node /tmp/z.js`→`js ok v22.11.0`、`npm -v`→`10.9.0` |
+| E1 | **已修**（`b389356`）：`sudo -v/-k/-K` 安静成功，不再掉进 usage 分支 | `sudo -v`→0、`sudo -n true`→0、`su husk -c 'sudo -v'`→0 |
+| E1 现象 | LinuxHub 软件包安装器第一步 `sudo -v` 失败 → 打印 `usage: sudo [-EHnS]…` → 「管理员验证失败，安装已取消」 | 用户 wechat 4.1.13.29 arm64 安装现场 |
+
+设备上当前状态（仅本机，未进镜像）：新 `libld.so`（1328640 B）+ 新 `libc-nop.so.6`（1777664 B）+ 新 `husk-su`（530008 B）+ `/opt/node22` + `/usr/local/bin/rg` + npm/npx 包装脚本。
+老文件都留了 `.stock-bak` / `.bak-pre-*` 备份。
+
+**还没做的**：B1~B5（镜像内容）、C1~C3（babel，需在修好 A 之后复测）、D1（默认浏览器被重写）。
