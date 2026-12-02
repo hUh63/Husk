@@ -621,3 +621,19 @@
 已排除（全部单变量）：UBWC(`noubwc`)、`COGL_DEBUG=disable-pbos`、Cogl 全套纹理/读回优化(`disable-atlas/shared-atlas/fast-read-pixel/npot-textures`)、`CLUTTER_PAINT=disable-clipped-redraws`、DING 关闭、宿主拷贝层（guest 内 XGetImage 与 SurfaceFlinger 两路一致，说明写入布局与读取假设不符）。
 
 **结论（判断）**：高通要真正对齐天机的水平，必须把 Turnip 也变成「我们源码构建 + 同族补丁」，否则只是换后端在两种坏法之间跳。
+
+## §22 2026-12-02 晚 · 客户「node-babel7 / dpkg -V 报文件缺失」排查现场（收尾记录）
+
+结论按层记，不夸大：
+
+| 事实 | 证据（真机 RMX3357，调试包 rootfs） |
+|---|---|
+| 镜像里根本没有 `node-babel7` | `dpkg/status` 里 `^Package: node-babel` 命中 0；`/var/lib/dpkg/info/node-babel*` 0 个；`/usr/share/nodejs/` 下没有 `@babel` |
+| 镜像不带 APT 索引 | `/var/lib/apt/lists` 空（0 个文件）→ 任何 `apt-cache policy` / `apt install` 之前必须先 `apt-get update`（需要 guest 网络） |
+| `dpkg -V` 报「文档 / man 缺失」是预期噪声 | 镜像裁剪了 `/usr/share/man`（只剩 28 个目录），`/usr/share/doc` 保留 1278 项 → 每个包都会被报缺 man |
+| 软链接没被压平（排除镜像构建把符号链接写成普通文件的怀疑） | `/usr/bin/awk -> ../../etc/alternatives/awk` 仍是 symlink |
+| 裸 shell 里跑 `dpkg`/`dpkg-query` 的结果不可信 | 手工用 `libld.so` 起 bash 时 path shim 的 open/stat 侧未生效：`dpkg-query -S /bin/ls` 都查不到，`ls /usr/bin/dpkg` ENOENT，但 `dpkg --version` 正常 → **这类探针只能当负证据，别当结论** |
+
+所以用户那次「包内核心文件被校验修改」还没定论，需要在**真实会话**里补三条：
+`apt-get update && apt-cache policy node-babel7`、`dpkg -V node-babel7`（看每行校验标记是 `??5` 还是 `d?`）、
+`ls -l /usr/share/nodejs/@babel/cli/lib/babel/index.js /usr/bin/babeljs`。不做这三条不下结论。
