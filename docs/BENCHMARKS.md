@@ -209,6 +209,14 @@ readlinkat 9 / openat 7.5 / close 8.5 / fstat 4 / dup 3 / fcntl 3，全部花在
 36 → 18.5 µs 这一段是挂载表节流挣的（`NR_NOCACHE=1` 只关缓存、不关节流，可以现场复现
 18.5 那一列）；18.5 → 5.5 µs 这一段是三份缓存挣的。
 
+**对 PRoot 折算**：用 2026-11-24 同一台机的 `stat × 20,000`（proot 3,734 ms、旧 Husk 650 ms）
+折单次成本——proot **186.7 µs**、旧 loader 32.5 µs、新 loader **5.78 µs**。即新 loader ≈
+**proot 的 1/32**、旧 loader 的 1/5.6，与「ptrace 往返 vs 进程内 GOT 调用」的机制一致。
+
+> ⚠️ **可用性修正**：这版新 loader（78b98b5e：stat 缓存 + 裸 syscall 5→20）打进 App 后
+> **gnome-shell/mutter 首帧必 SIGSEGV（退出码 139）**，真机换回 8ac037f4（rev 50）立刻正常。
+> 所以 5.78 µs 是**机制上限**，当前 App 已回退旧 loader；这条要修好首帧回归再算「已达成」。
+
 **还没砍的**：`open` 走 `pathop`，没有父目录缓存，仍在 10 µs，是现在最贵的一条。
 要加它得同时处理「创建 + 权限 + 归属」三条语义，单独一轮验证。
 
