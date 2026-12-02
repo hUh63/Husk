@@ -692,3 +692,41 @@ A+B+C+D 改完 → 重编 `libld.so` → 重打 APK → **不动版本号**直�
 老文件都留了 `.stock-bak` / `.bak-pre-*` 备份。
 
 **还没做的**：B1~B5（镜像内容）、C1~C3（babel，需在修好 A 之后复测）、D1（默认浏览器被重写）。
+
+---
+
+## §25 2026-12-02 19:0x · §23 收尾：镜像重打 + 用户新报两条
+
+### 用户新报（原话）
+
+1. **LinuxHub 软件包安装器装 wechat 4.1.13.29 直接被挡**：
+   ```
+   正在验证管理员权限...
+   usage: sudo [-EHnS] [-u user] command [arg ...]
+         sudo -i | -s [command]
+   管理员验证失败，安装已取消。
+   ```
+2. **火狐设成默认浏览器，重启/重开又被顶掉**。
+3. node/babel/npm/Claude CLI 一路挂（§23 A/C）。
+
+第 3 条根因已在 §24 修完（libc `syscall()` 被 shim 接管）。第 1 条根因同 §24 E1：
+安装器第一步 `sudo -v`，husk-su 把 `-v` 当无参开关却没给命令 → 掉进 usage 分支 → exit 1。
+`b389356` 已修。**安装器脚本本身不用改**：它是 `sudo -v` → `sudo apt-get install`
+的正规写法，坏的一直是 husk-su 的参数表。
+
+第 2 条：`DesktopCompatibility.ensureFirefoxDefaultBrowser()`，
+每次会话启动把 `text/html`、`application/xhtml+xml`、`x-scheme-handler/http(s)`
+钉回 `firefox.desktop;`，与 `ensureDebMimeAssociations` 走同一个
+`applyMimeDefaults`（LinuxHub 仓库）。
+
+### 镜像重打（这次真的进镜像了）
+
+| 项 | 做法 | 状态 |
+|---|---|---|
+| libld.so / libc.so.6 / husk-su | 直接换 APK 资产 `assets/husk/arm64-v8a/`，`ensureInstalled` 按 sha 自愈 → **覆盖安装即可生效，不需要重新初始化** | ✅ 49a8d415 / 8ac037f4 / 2001d2b2 |
+| curl / ripgrep / Node 22 / npm·npx 包装 | 进 rootfs 镜像（真机已装好的那棵树上直接打包） | ✅ |
+| APT 索引（§23 B4） | 镜像里仍未 `apt-get update`，`apt-cache policy` 依旧 Candidate: (none) | ⬜ 联网才补 |
+| babel（§23 C1~C3） | 根因已修，需要在**真会话**里复测 `apt install npm` | ⬜ 待复测 |
+
+`ASSET_REVISION` 提到 `husk-runtime-hardware-unified-50-syscall-sudo-20261202`，
+`LIBC_PATCHED_SHA256` 换成 `49a8d415…`，否则老树不会自愈到新 libc。
