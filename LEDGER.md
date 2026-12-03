@@ -959,3 +959,38 @@ P1–P4（父目录 fd 缓存 / cwd 缓存 / fd→路径缓存 / 挂载表节流
 2. `NR_NOCACHE=1` 与不设两种情况各跑一次桌面，确认 139 只在缓存开着时出现。
 3. 然后把 `cache_off()` 拆成按层（`NR_NOCACHE_PFD` / `_CWD` / `_FDPATH` / `_MNT`）逐条开，
    每条一次桌面启动（约 30 秒），**不要**每次重打包 + 重新初始化。
+
+---
+
+## §30 · 相机画面「三份 / 下半绿」：把预览上限写进了协商 (2026-12-03)
+
+**现象（USER_STATED, RMX3357）**：相机能打开，但画面被切成三份一模一样的镜头挤在上半，
+下半整片绿，颜色还有污染。
+
+**根因（FACT，读码得出，两处口径不一致）**：
+
+- App 侧 `app-rs/src/camera.rs` 把预览封顶 `CAMERA_PREVIEW_MAX_PIXELS = 1280 * 720`，
+  `clamp_preview_size()` 会把 `OPEN w=… h=…` 夹到 ≤ 1280×720。
+- 宿主侧 `v4l2-shim` 却按**相机真实尺寸表**枚举（最高 1920×1080），`fit()` 也只按像素距离
+  取最近值，**不含这个上限**。于是 guest 可以 S_FMT 到 1920×1080、按 1920×1080 mmap 缓冲，
+  随后 `STREAMON` 拿回 `OK w=1280 h=720`。
+- 旧代码在 `open_session()` 里**直接把 `d.w/d.h` 改成 1280×720**，但 guest 的 `bytesperline`
+  和 mmap 早就按 1920×1080 定了；`DQBUF` 又把短帧按「bytes ≤ cap」原样拷进 1920 宽的缓冲，
+  `used` 报成 1382400。消费者按 1920 宽读 1280 宽的撑行 → 每行末尾接下一行的 640 像素
+  = 横排三份几乎相同的画面；Y 平面 1.38 MB 只铺到 720 行，剩下的行和整块 UV 都是 0
+  = 下半片绿（U=V=0）。
+
+**修法（0.0.39 内，`runtime/crates/v4l2-shim/src/lib.rs`）**：
+
+1. `PREVIEW_MAX_PIXELS = 1280*720` 写进 shim：`sizes=` 解析时直接丢掉超过上限的尺寸，
+   guest 从此只会在 App 真能给的范围内协商；若整张表都超上限，退回最小的那一档（不让相机消失）。
+2. `open_session()` 不再改写 `d.w/d.h`（那是 guest 已经 mmap 的契约），只在两者不一致时打
+   `[v4l2] STREAMON: app serves AxB while guest negotiated CxD`。
+3. `DQBUF` / `read()` 两条路径都加了 `nv12_letterbox()`：几何不一致时把源帧**居中 1:1**
+   画进 guest 的几何里，边框填 Y=16 / UV=128（黑），再按需转 YUYV。绝不把短帧塞进宽行。
+
+**验证（本机可做的部分）**：`cargo build -p v4l2-shim`（aarch64-gnu）通过；
+`make preloads` + `tools/ci/audit-preload-exports.sh` 全绿；`nv12_letterbox` 的边界用等价
+Python 实现跑过 4 组几何（含 1280×720→1920×1080、1920×1080→1280×720），最大写入下标
+均 < 目标长度。**真机未验**：adb 断开（`adb devices` 空），等设备接上后第一件事是
+开一次相机看 `[v4l2] STREAMON: app serves …` 有没有打出来。

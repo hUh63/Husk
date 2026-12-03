@@ -111,6 +111,14 @@ const MAX_TIMESTAMP_AGE_NS: u64 = 10_000_000_000;
 // rejected before it reaches copy_from_slice, never discovered via panic.
 const UNIX_PATH_MAX: usize = 108;
 const SCRATCH_BYTES: usize = 1920 * 1080 * 3 / 2 + 4096;
+
+/// The app-side producer refuses to serve more than 1280×720
+/// (`CAMERA_PREVIEW_MAX_PIXELS` in `app-rs/src/camera.rs`). Sizes above that cap
+/// must never reach the guest: if the guest negotiates 1080p and the app then
+/// serves 720p, the consumer keeps its own geometry and reads a 1280-byte row as
+/// 1920 bytes — the "three tilted copies on top, green tail at the bottom"
+/// artifact seen on the RMX3357 on 2026-12-03.
+pub const PREVIEW_MAX_PIXELS: u64 = 1280 * 720;
 const READV_BYTES: usize = 1920 * 1080 * 2 + 4096;
 
 // 每个 guest 侧 fd 都是一个命名带上设备下标的 memfd，所以 fd 的身份可以由内核
@@ -732,14 +740,34 @@ impl Ctx {
             }
             if let Some(sz) = field(l, b"sizes=") {
                 d.nsizes = 0;
+                // Smallest offered size, kept as the fallback for a device whose
+                // whole list sits above PREVIEW_MAX_PIXELS: dropping every size
+                // would make the camera disappear instead of just being small.
+                let mut smallest: Option<(u32, u32)> = None;
                 let mut it = sz.split(|c| *c == b',');
                 while let Some(s) = it.next() {
                     if d.nsizes as usize >= MAX_SIZES {
                         break;
                     }
                     if let Some((w, h)) = parse_wxh(s) {
+                        let pixels = (w as u64) * (h as u64);
+                        if smallest.map_or(true, |(sw, sh)| pixels < (sw as u64) * (sh as u64)) {
+                            smallest = Some((w, h));
+                        }
+                        // See PREVIEW_MAX_PIXELS: advertising a size the app will
+                        // silently shrink is what produced the tiled preview.
+                        if pixels > PREVIEW_MAX_PIXELS {
+                            continue;
+                        }
                         d.sizes[d.nsizes as usize] = (w, h);
                         d.nsizes += 1;
+                    }
+                }
+                if d.nsizes == 0 {
+                    if let Some((w, h)) = smallest {
+                        note(b"[v4l2] every offered size exceeds the preview cap; falling back to the smallest\n");
+                        d.sizes[0] = (w, h);
+                        d.nsizes = 1;
                     }
                 }
             }
@@ -1478,9 +1506,31 @@ impl Ctx {
             field(l, b"w=").and_then(parse_u32),
             field(l, b"h=").and_then(parse_u32),
         ) {
+            // The guest already set S_FMT/G_FMT and mmap'ed buffers for d.w×d.h.
+            // Never shrink that contract here: size_image() is the mmap capacity,
+            // and the consumer keeps its own bytesperline. If the app serves a
+            // different geometry, every frame is letterboxed instead.
             let d = &mut self.devs[i];
-            d.w = w;
-            d.h = h;
+            if d.w != w || d.h != h {
+                note(b"[v4l2] STREAMON: app serves ");
+                let mut buf = [0u8; 48];
+                let mut n = 0;
+                n += write_u32(&mut buf[n..], w);
+                buf[n] = b'x';
+                n += 1;
+                n += write_u32(&mut buf[n..], h);
+                for b in b" while guest negotiated " {
+                    buf[n] = *b;
+                    n += 1;
+                }
+                n += write_u32(&mut buf[n..], d.w);
+                buf[n] = b'x';
+                n += 1;
+                n += write_u32(&mut buf[n..], d.h);
+                buf[n] = b'\n';
+                n += 1;
+                note(&buf[..n]);
+            }
         }
         self.devs[i].streaming = true;
         0
@@ -1536,15 +1586,16 @@ impl Ctx {
             let fh = field(l, b"h=")
                 .and_then(parse_u32)
                 .unwrap_or(self.devs[i].h);
-            let (fourcc, w, h) = {
+            let (fourcc, w, h, dw, dh) = {
                 let d = &self.devs[i];
-                (d.fourcc, fw.min(d.w), fh.min(d.h))
+                (d.fourcc, fw, fh, d.w, d.h)
             };
-            if bytes == 0 || w == 0 || h == 0 || bytes > count {
+            if bytes == 0 || w == 0 || h == 0 {
                 return -(EIO as isize);
             }
+            let same_geometry = w == dw && h == dh;
             if fourcc == FMT_YUYV {
-                let dst_len = w as usize * h as usize * 2;
+                let dst_len = dw as usize * dh as usize * 2;
                 if dst_len > count {
                     return -(EINVAL as isize);
                 }
@@ -1555,15 +1606,44 @@ impl Ctx {
                 if !self.recv_exact(i, src, bytes) {
                     return -(EIO as isize);
                 }
-                if !nv12_to_yuyv(src, out, w as usize, h as usize, bytes, dst_len) {
-                    return -(EIO as isize);
+                if same_geometry {
+                    if !nv12_to_yuyv(src, out, w as usize, h as usize, bytes, dst_len) {
+                        return -(EIO as isize);
+                    }
+                } else {
+                    let Some(tmp) = self.readv_scratch() else {
+                        return -(EIO as isize);
+                    };
+                    if !nv12_letterbox(src, w as usize, h as usize, tmp, dw as usize, dh as usize) {
+                        return -(EIO as isize);
+                    }
+                    let len = nv12_frame_size(dw as usize, dh as usize).unwrap_or(0);
+                    if !nv12_to_yuyv(tmp, out, dw as usize, dh as usize, len, dst_len) {
+                        return -(EIO as isize);
+                    }
                 }
                 return dst_len as isize;
             }
-            if !self.recv_exact(i, out, bytes) {
+            if same_geometry {
+                if bytes > count {
+                    return -(EIO as isize);
+                }
+                if !self.recv_exact(i, out, bytes) {
+                    return -(EIO as isize);
+                }
+                return bytes as isize;
+            }
+            let src = match self.scratch() {
+                Some(p) if bytes <= self.scratch_len => p,
+                _ => return -(EIO as isize),
+            };
+            if !self.recv_exact(i, src, bytes) {
                 return -(EIO as isize);
             }
-            return bytes as isize;
+            if !nv12_letterbox(src, w as usize, h as usize, out, dw as usize, dh as usize) {
+                return -(EIO as isize);
+            }
+            return need as isize;
         }
     }
 
@@ -1750,7 +1830,7 @@ impl Ctx {
             // conversion, so the socket bytes can go straight into the guest's
             // mmap address. The old path always read into scratch and copied a
             // second time, which is pure overhead at 1080p.
-            let (fourcc, w, h, dst, cap) = {
+            let (fourcc, w, h, dw, dh, dst, cap) = {
                 let d = &self.devs[i];
                 let b = d.bufs[idx as usize];
                 if b.addr == 0 {
@@ -1761,8 +1841,11 @@ impl Ctx {
                 } else {
                     b.len
                 };
-                (d.fourcc, fw.min(d.w), fh.min(d.h), b.addr as *mut u8, cap)
+                (d.fourcc, fw, fh, d.w, d.h, b.addr as *mut u8, cap)
             };
+            // `dw`×`dh` is the geometry the guest negotiated and mmap'ed for; the
+            // frame may come back smaller if the app had to clamp the preview.
+            let same_geometry = w == dw && h == dh;
             if sampled {
                 self.trace_hex(b"[v4l2] DQBUF dst=", dst as usize);
                 self.trace_hex(b"[v4l2] DQBUF cap=", cap);
@@ -1771,7 +1854,7 @@ impl Ctx {
             if cap == 0 {
                 return -EFAULT;
             }
-            let direct_nv12 = fourcc != FMT_YUYV && bytes <= cap;
+            let direct_nv12 = fourcc != FMT_YUYV && same_geometry && bytes <= cap;
             let audit_mmap = direct_nv12 && self.trace;
             let read_dst = if direct_nv12 && !audit_mmap {
                 dst
@@ -1802,18 +1885,33 @@ impl Ctx {
                 core::ptr::copy_nonoverlapping(read_dst, dst, bytes);
             }
             let used = if fourcc == FMT_YUYV {
-                let need = (w * h * 2) as usize;
+                let need = (dw * dh * 2) as usize;
                 let n = need.min(cap);
-                if !nv12_to_yuyv(read_dst, dst, w as usize, h as usize, bytes, n) {
-                    return -EIO;
+                if same_geometry {
+                    if !nv12_to_yuyv(read_dst, dst, w as usize, h as usize, bytes, n) {
+                        return -EIO;
+                    }
+                } else {
+                    let Some(tmp) = self.readv_scratch() else {
+                        return -EIO;
+                    };
+                    if !nv12_letterbox(read_dst, w as usize, h as usize, tmp, dw as usize, dh as usize)
+                    {
+                        return -EIO;
+                    }
+                    let len = nv12_frame_size(dw as usize, dh as usize).unwrap_or(0);
+                    if !nv12_to_yuyv(tmp, dst, dw as usize, dh as usize, len, n) {
+                        return -EIO;
+                    }
                 }
                 n
             } else if direct_nv12 {
                 bytes
             } else {
-                let n = bytes.min(cap);
-                core::ptr::copy_nonoverlapping(read_dst, dst, n);
-                n
+                if !nv12_letterbox(read_dst, w as usize, h as usize, dst, dw as usize, dh as usize) {
+                    return -EIO;
+                }
+                nv12_frame_size(dw as usize, dh as usize).unwrap_or(0)
             };
             let d = &mut self.devs[i];
             d.bufs[idx as usize].queued = false;
@@ -1862,7 +1960,7 @@ impl Ctx {
 
 #[cfg(test)]
 mod tests {
-    use super::{nv12_frame_size, nv12_to_yuyv, Ctx, UNIX_PATH_MAX};
+    use super::{nv12_frame_size, nv12_letterbox, nv12_to_yuyv, Ctx, UNIX_PATH_MAX};
 
     #[test]
     fn signed_variadic_ioctl_request_keeps_low_32_bits() {
@@ -1895,6 +1993,27 @@ mod tests {
         let mut ctx = Ctx::empty();
         assert!(!unsafe { ctx.init(&[b'x'; UNIX_PATH_MAX + 1]) });
         assert!(unsafe { ctx.init(&[b'x'; UNIX_PATH_MAX]) });
+    }
+
+    #[test]
+    fn nv12_letterbox_centres_a_smaller_frame_on_a_neutral_canvas() {
+        // 4×4 source (24 B) inside an 8×8 canvas (96 B): 2 px border on each side.
+        let src = [200u8; 24];
+        let mut dst = [0u8; 96];
+        assert!(unsafe { nv12_letterbox(src.as_ptr(), 4, 4, dst.as_mut_ptr(), 8, 8) });
+        assert_eq!(dst[0], 16); // untouched luma border is black
+        assert_eq!(dst[2 * 8 + 2], 200); // source pixel (0,0) lands at (2,2)
+        assert_eq!(dst[7 * 8 + 7], 16);
+        assert_eq!(dst[64], 128); // untouched chroma border is neutral
+        assert_eq!(dst[64 + 8 + 2], 200); // source chroma row 0 starts one row down
+    }
+
+    #[test]
+    fn nv12_letterbox_rejects_odd_geometry() {
+        let src = [0u8; 24];
+        let mut dst = [0u8; 96];
+        assert!(!unsafe { nv12_letterbox(src.as_ptr(), 3, 4, dst.as_mut_ptr(), 8, 8) });
+        assert!(!unsafe { nv12_letterbox(src.as_ptr(), 4, 4, dst.as_mut_ptr(), 9, 8) });
     }
 
     #[test]
@@ -2112,6 +2231,60 @@ unsafe fn nv12_to_yuyv(
             o += 4;
             x += 2;
         }
+        row += 1;
+    }
+    true
+}
+
+/// Draw an NV12 frame of `sw`×`sh` centred inside a `dw`×`dh` NV12 canvas.
+///
+/// This is the reconciliation path for the case the app had to serve a smaller
+/// geometry than the guest negotiated. Pixels are copied 1:1 (no resampling) and
+/// the borders are filled with the neutral values (Y=16, UV=128), so the guest
+/// never sees a short frame packed at the wrong pitch — that produced tiled
+/// copies and a green tail.
+unsafe fn nv12_letterbox(
+    src: *const u8,
+    sw: usize,
+    sh: usize,
+    dst: *mut u8,
+    dw: usize,
+    dh: usize,
+) -> bool {
+    let Some(src_len) = nv12_frame_size(sw, sh) else {
+        return false;
+    };
+    let Some(dst_len) = nv12_frame_size(dw, dh) else {
+        return false;
+    };
+    let _ = src_len;
+    let copy_w = core::cmp::min(sw, dw) & !1;
+    let copy_h = core::cmp::min(sh, dh) & !1;
+    if copy_w == 0 || copy_h == 0 {
+        return false;
+    }
+    let off_x = (dw - copy_w) / 2 & !1;
+    let off_y = (dh - copy_h) / 2 & !1;
+    core::ptr::write_bytes(dst, 16, dw * dh);
+    core::ptr::write_bytes(dst.add(dw * dh), 128, dst_len - dw * dh);
+    let mut row = 0;
+    while row < copy_h {
+        core::ptr::copy_nonoverlapping(
+            src.add(row * sw),
+            dst.add((off_y + row) * dw + off_x),
+            copy_w,
+        );
+        row += 1;
+    }
+    // Interleaved chroma is one byte per pixel, so the UV byte offset equals the
+    // luma pixel offset; two luma rows share one chroma row.
+    row = 0;
+    while row < copy_h / 2 {
+        core::ptr::copy_nonoverlapping(
+            src.add(sw * sh + row * sw + off_x),
+            dst.add(dw * dh + (off_y / 2 + row) * dw + off_x),
+            copy_w,
+        );
         row += 1;
     }
     true
