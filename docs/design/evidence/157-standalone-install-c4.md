@@ -93,6 +93,10 @@ OpenGL ES profile renderer: zink Vulkan 1.3(Mali-G77 MC9 (MESA_PANVK))
 
 - 兜底 DNS 用的是 1.1.1.1 / 8.8.8.8：在网络限制这些地址的环境里，`apt` 仍会失败。
   更稳的做法是让应用侧把系统的 DNS 写进 `resolv.conf`（APK 路径已经是这么做的）。
+  - **更正（2026-12-03）**：上面这句「APK 路径已经是这么做的」当时是错的。核过代码与 git 历史
+    （`git log -S net.dns1` 无记录），APK 路径也是硬编码 `223.5.5.5 / 119.29.29.29 / 8.8.8.8` +
+    `rotate`，从未读过 `ConnectivityManager` 的系统 DNS。2026-12-03 已改为系统 DNS 优先、
+    去掉 8.8.8.8 与 `rotate`、用户改过的 `resolv.conf` 不再被覆盖。
 - `tail -f`、`gsettings` 一类依赖会话总线的东西没在这次独立安装里重跑，只在应用路径下验过。
 - 图形会话（真实的 X/Wayland 桌面窗口）没有在这套独立安装里起过；这一项仍未验收。
 
