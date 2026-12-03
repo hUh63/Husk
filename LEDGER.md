@@ -994,3 +994,30 @@ P1–P4（父目录 fd 缓存 / cwd 缓存 / fd→路径缓存 / 挂载表节流
 Python 实现跑过 4 组几何（含 1280×720→1920×1080、1920×1080→1280×720），最大写入下标
 均 < 目标长度。**真机未验**：adb 断开（`adb devices` 空），等设备接上后第一件事是
 开一次相机看 `[v4l2] STREAMON: app serves …` 有没有打出来。
+
+---
+
+## §31 · Claude Code 内置资产的权限坑（2026-12-03 晚）
+
+**布局先说清，别把话说过头**（FACT）：
+
+- npm 全局装的话，按本机前缀 `/opt/node22` 会是 `/opt/node22/lib/node_modules/@anthropic-ai/claude-code` + `/opt/node22/bin/claude`。
+- 我们用的是 Bun 打包的独立 aarch64 ELF，**不经过 npm**，所以放在 `/opt/claude-code/claude`、入口链到
+  `/usr/local/bin/claude` 是合法布局，**没有证据说明这个位置是错的**。
+
+**真正的缺陷（FACT，App 侧引起）**：
+
+| 项 | 现象 |
+|---|---|
+| 目录 | `/opt/claude-code` = `root:root 0700` |
+| 原因 | `mkdirs()` 在 Android 上受 umask 077 影响，建出来就是 0700；容器里 root 就是 App uid，于是普通用户全部无权进入 |
+| 后果 | 桌面用户跑 `claude` 报的是「找不到文件 / 目录不存在」，很容易误判成没装 |
+| 另一个现象 | `/tmp/claude-<uid>` 先 EEXIST 再 ENOENT（换 TMPDIR 之后），**未定位**，怀疑是 shim 的 mkdir/stat 语义 |
+
+**修法**：`clampClaudePermissions()` —— 目录 0755、二进制 0755、随附文档 0644，**每次**
+`ensureClaudeCodeCli()` 都顺手归位，旧容器不用重新初始化。
+
+**对外反馈口径（重要）**：不要写「离线资产部署到了错误的目录」。要写
+「离线资产部署后的**目录权限**配置错误（0700 普通用户不可进入），且启动时存在临时目录异常
+（`/tmp/claude-*` EEXIST → ENOENT）」。建议标题：
+`[Bug] Claude Code 离线资产部署权限错误，普通用户无法正常启动`。
