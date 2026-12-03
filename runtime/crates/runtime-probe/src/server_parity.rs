@@ -700,6 +700,133 @@ fn two_args<'a>(
     Ok((&args[0], &args[1]))
 }
 
+#[cfg(target_os = "linux")]
+/// 「建目录 → 立刻 stat」这一组的 POSIX 保真度。
+///
+/// 现场样本（Claude Code）：`mkdir ${TMPDIR}/claude-<uid>` 报 EEXIST，
+/// 换个 TMPDIR 就报 ENOENT，但 `claude --version` 完全正常 —— 说明
+/// exec / loader / glibc 都没事，翻车点是「建目录」和「建完再看它」这两步。
+///
+/// 每一步都验两件事：
+///   1. 返回值符合 POSIX；
+///   2. **成功时 errno 不被动过**（dpkg、各种库都靠 errno 判断「不存在」，
+///      见 §27：stat 成功却留 ENOENT，把 alternatives 全线判死）。
+///
+/// 这条是通用的：任何 agent / 安装器都会走这四步，不需要为单个程序打补丁。
+fn dir_errno() -> io::Result<()> {
+    let mut bases: Vec<String> = Vec::new();
+    if let Ok(t) = std::env::var("TMPDIR") {
+        if !t.is_empty() {
+            bases.push(t);
+        }
+    }
+    bases.push("/tmp".to_string());
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            bases.push(home);
+        }
+    }
+    bases.dedup();
+
+    for base in bases {
+        let path = format!("{}/husk-dirprobe-{}", base, std::process::id());
+        let c = c_path(&path)?;
+        let _ = std::fs::remove_dir(&path);
+
+        // A · 建一���新目录：返回 0，errno 保持进入时的值
+        let entry = unsafe { *libc::__errno_location() };
+        let r = unsafe { libc::mkdir(c.as_ptr(), 0o700) };
+        let e = unsafe { *libc::__errno_location() };
+        println!("R|dir-errno|mkdir-new|path={path}|ret={r}|errno={e}|entry={entry}");
+        if r != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("mkdir {path} 失败 ret={r} errno={e}"),
+            ));
+        }
+        if e != entry {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("mkdir {path} 成功却把 errno 改成 {e}（进入时 {entry}）"),
+            ));
+        }
+
+        // B · 立刻 stat 刚建的目录：必须看得见
+        let mut st: libc::stat = unsafe { mem::zeroed() };
+        let entry = unsafe { *libc::__errno_location() };
+        let r = unsafe { libc::stat(c.as_ptr(), &mut st) };
+        let e = unsafe { *libc::__errno_location() };
+        let mode = st.st_mode as u32;
+        println!("R|dir-errno|stat-new|path={path}|ret={r}|errno={e}|entry={entry}|mode={mode:o}");
+        if r != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("刚建好的 {path} stat 失败 ret={r} errno={e}"),
+            ));
+        }
+        if mode & libc::S_IFMT != libc::S_IFDIR {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("{path} 的 st_mode 不是目录：{mode:o}"),
+            ));
+        }
+        if e != entry {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("stat {path} 成功却把 errno 改成 {e}（进入时 {entry}）"),
+            ));
+        }
+
+        // C · 再建一次：必须 -1 + EEXIST（这就是 agent 看到的那条 EEXIST）
+        let r = unsafe { libc::mkdir(c.as_ptr(), 0o700) };
+        let e = unsafe { *libc::__errno_location() };
+        println!("R|dir-errno|mkdir-exist|path={path}|ret={r}|errno={e}");
+        if r != -1 || e != libc::EEXIST {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("重复 mkdir {path} 应为 -1/EEXIST，实际 ret={r} errno={e}"),
+            ));
+        }
+
+        // D · 报过 EEXIST 之后再 stat：必须仍然看得见
+        let entry = unsafe { *libc::__errno_location() };
+        let r = unsafe { libc::stat(c.as_ptr(), &mut st) };
+        let e = unsafe { *libc::__errno_location() };
+        println!("R|dir-errno|stat-after-eexist|path={path}|ret={r}|errno={e}|entry={entry}");
+        if r != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("EEXIST 之后 stat {path} 又失败 ret={r} errno={e}（「在却说不存在」）"),
+            ));
+        }
+        if e != entry {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("stat {path} 成功却把 errno 改成 {e}（进入时 {entry}）"),
+            ));
+        }
+
+        // E · mkdtemp：随机名字也要能建、能删
+        let mut buf = format!("{base}/husk-mkdtemp-XXXXXX").into_bytes();
+        buf.push(0);
+        let made = unsafe { libc::mkdtemp(buf.as_mut_ptr() as *mut libc::c_char) };
+        println!("R|dir-errno|mkdtemp|base={base}|ok={}", !made.is_null());
+        if made.is_null() {
+            let e = unsafe { *libc::__errno_location() };
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("mkdtemp 在 {base} 下失败 errno={e}"),
+            ));
+        }
+        let made_path = unsafe { CStr::from_ptr(made) }
+            .to_string_lossy()
+            .to_string();
+        let _ = std::fs::remove_dir(&made_path);
+        let _ = std::fs::remove_dir(&path);
+    }
+    Ok(())
+}
+
 fn finish(operation: &str, result: io::Result<()>) -> i32 {
     match result {
         Ok(()) => 0,
@@ -721,6 +848,13 @@ pub fn run(args: &[String]) -> i32 {
             Ok((user, group)) => finish(operation, group_member(user, group)),
             Err(code) => code,
         },
+        #[cfg(target_os = "linux")]
+        "dir-errno" => finish(operation, dir_errno()),
+        #[cfg(not(target_os = "linux"))]
+        "dir-errno" => {
+            println!("R|dir-errno|SKIP|host 不是 linux，这条只能在 guest 里跑");
+            0
+        }
         "flock" => match one_arg(rest, operation, "<path>") {
             Ok(path) => finish(operation, flock_exclusive(path)),
             Err(code) => code,
