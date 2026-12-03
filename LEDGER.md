@@ -897,3 +897,65 @@ errno 原样写回。语义与 glibc 一致：成功不动 errno。改动只有�
 
 ⚠️ `rootfd()` 存活校验**不能**节流（§26 已记：每 32 次校验一次就让 `/usr/bin/bash` ENOENT），
 查这个问题时别顺手加上。
+
+---
+
+## §29 2026-12-03 09:2x · 139 复核：**GPU 是好的，前面那条归因错了**
+
+§28 记的「139 来自 e48863c 那批缓存」在**相关性**上仍然成立（带缓存的 loader 在全新容器里
+必崩、无缓存版不崩），但**机理**上当晚先后写过两版猜测，两版都是错的，这里一并撤掉：
+
+| 当晚写过的猜测 | 复核结果 |
+|---|---|
+| `e48863c` 那批父目录/cwd 缓存 → 首帧 SIGSEGV | 相关性成立，**但没定位到具体哪条**，机制未知（UNKNOWN） |
+| 全新容器缺 `<rootfs>/dev-dri-fake/` → Mesa 枚举不到 `renderD128` → surfaceless → 139 | ** disproved（FACT）** |
+
+### 反证（2026-12-03 09:24，同一容器、同一 loader、全新初始化后）
+
+`/dev-dri-fake/` 是存在的（`card0` + `renderD128` 都在），gnome-shell 日志里仍然有
+
+```
+MESA: warning: kbase: KBASE_IOCTL_MEM_EXEC_INIT failed: 不允许的操作 (executable BO allocation will not work)
+libmutter-Message: ... Created surfaceless renderer without GPU
+```
+
+而**同一个容器里**跑 `eglinfo -p surfaceless -B`：
+
+```
+OpenGL core profile renderer: zink Vulkan 1.3(Mali-G77 MC9 (MESA_PANVK))
+OpenGL core profile version string: 4.6 Mesa 26.3.0-devel (git-b84f02a451)
+FristOneRR 1.2.0 (Mesa 26.3.0-devel)
+```
+
+也就是 **PanVK 正常枚举到 Mali-G77、Zink 正常建出 GL 上下文**。这两条「看起来很吓人」的日志
+本来就是长期已知项：`MEM_EXEC_INIT → EPERM` 见 evidence **229 §3**（「已知限制，这一轮不动」）
+与 **319**（「没有阻止本套 GLES 读回」）；`Created surfaceless renderer without GPU` 是 mutter
+在没有 DRM device 时的正常降级，见 evidence **96 / 97**（当时桌面照样跑起来）。
+
+**结论（FACT）**：139 不是 GPU 初始化失败，也不是 `/dev-dri-fake` 缺失。以后查 139
+不要从这两条日志下结论，先把 `eglinfo` 的 renderer 打出来。
+
+### 今天的实测（RMX3357，release 包，`app-release.apk` sha256 `fda51f3f…`）
+
+出厂 loader = `eb7c16f5…`（1328640 B，「无缓存 + §27 stat errno 修复」）。
+
+| 步骤 | 结果 |
+|---|---|
+| 卸载 App → `pm install --staged` → 重启 → **全新初始化**（5 阶段，1 分 40 秒） | PASS |
+| 首次进桌面 | PASS（壁纸/顶栏/停靠栏/桌面图标都在） |
+| 冷启动 #1（force-stop → 重开 → 进桌面） | PASS |
+| 冷启动 #2 | PASS |
+| 冷启动 #3 | PASS |
+| **整机重启**后冷启动 | PASS |
+
+### 5 倍提速项的归属不变，但下一次的查法改了
+
+P1–P4（父目录 fd 缓存 / cwd 缓存 / fd→路径缓存 / 挂载表节流）仍然整批归 **0.0.40**，
+现在工作区里的线程私有 arena 版本（`257e89a5…`）就是 P1–P3 的线程安全重写，**未出厂**。
+
+下次动手的顺序（比上一轮省时间）：
+
+1. 先在同一容器里用 `eglinfo` 确认 GPU 正常，把 GPU 这条排除掉（一条命令，30 秒）。
+2. `NR_NOCACHE=1` 与不设两种情况各跑一次桌面，确认 139 只在缓存开着时出现。
+3. 然后把 `cache_off()` 拆成按层（`NR_NOCACHE_PFD` / `_CWD` / `_FDPATH` / `_MNT`）逐条开，
+   每条一次桌面启动（约 30 秒），**不要**每次重打包 + 重新初始化。
