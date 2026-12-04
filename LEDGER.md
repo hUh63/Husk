@@ -1663,3 +1663,25 @@ GNOME/`gio` 侧同时显示默认是正确的 —— 两边给出的答案长期
 
 两条都要改 loader/shim，都要真机冷启动回归，都要防 139。
 分开做要跑两遍同一套回归，合并做一次到位。
+
+## §43 远程桌面「一直等待首帧」定因：guest 不接受第二套缓冲区（2026-12-04 23:0x · PLE110 高通实测）
+
+用户口径「会话还在本地、远程窗口一帧没变」，与 `/status` = `frameReady:false, videoFrameBytes:0, clients:1` 一致。
+
+**第一次坏的时间点**：`LinuxHub-2.0@f1cde210`（2026-12-01 21:23）把远程呈现由
+「guest 出图 → 拷贝 → 编码」改为**零拷贝**（编码器 Surface 直接当 guest 渲染目标）。
+之前远程是通的：§22 表格「上屏状态」记高通 2362×1080 完整上屏、用户 2026-11-29 验收流畅秒开。
+改零拷贝就必须换 buffer 环，而换环 guest 不支持——这是「这两三天才坏」的出处。
+
+**机制**：`husk-wd/src/protocol/libdisplay_producer/display_producer.c:receive_dmabufs()` 首行
+`if (ctx->buf_count > 0) return 1;`。mutter 在会话启动时已用本地 SurfaceView 那套完成 pickup，
+远程 attach 时再推 BUFS_READY 被直接忽略 → daemon 永远拿不到帧。
+
+**附带硬限制**：`logcat: dequeueBuffer: attempting to exceed the max dequeued buffer count (1)`
+——编码器同一时刻只允许 1 块 in-flight。`d5bfef2f` 的「多余槽扣留不还」与此冲突，B 路线落地时要改成每次 cancel 回队列。
+
+**结论**：A 路线（切远程重启 guest 会话）会杀掉桌面应用，不采用；走 B 路线让 `receive_dmabufs()`
+支持二次 BUFS_READY + mutter 侧 `meta-backend-anland.c` 重建 CoglFramebuffer。
+
+**排期**：与 §26（5 倍提速 / 139 缓存分组）、P0（归属统一进 shim）**同批**，一次全新初始化 + 冷启动 3 次回归、一起出厂。
+App 侧同一笔账见 `LinuxHub-2.0/PENDING-2026-12-04.md` P3。
