@@ -1021,3 +1021,645 @@ Python 实现跑过 4 组几何（含 1280×720→1920×1080、1920×1080→1280
 「离线资产部署后的**目录权限**配置错误（0700 普通用户不可进入），且启动时存在临时目录异常
 （`/tmp/claude-*` EEXIST → ENOENT）」。建议标题：
 `[Bug] Claude Code 离线资产部署权限错误，普通用户无法正常启动`。
+
+---
+
+## §32 · 实验室 backlog：原生 APK 应用已上，支持服务未接线（2026-12-03 晚）
+
+**已上线（LinuxHub 202 / Myth-Zeus，真机未验）**
+
+- 设置 → 实验室，只有两项：
+  1. **原生 APK 应用**：自检（原样输出 `pm list features` / `settings get global` /
+     `am start-activity --windowingMode 3` 的**原始回显**，不再 `>/dev/null`）、
+     Shizuku 授权、自由窗口开关、读取应用列表、写入「打开应用」抽屉（默认关，不写任何文件）。
+  2. **支持服务（实验）**：只读扫描 guest 的 `.desktop`（`~/.local/share/applications`
+     与 `/usr/share/applications`），页面明写两项「未接线」，不放假开关。
+
+**明确不做（本版）**
+
+- **deb 应用 → 安卓桌面快捷方式**：未接线。
+- **最小链路启动**（点快捷方式只起该应用，不启整套 GNOME）：未接线。
+
+**待定决策（挡着下一步）**
+
+- 最小链路取哪一种：
+  (a) 只起 WD 合成器 + 目标应用（能跑大多数 GTK 应用，工作量小）；
+  (b) 连 GNOME Shell 都省掉（要自己处理焦点、剪贴板、输入法，工作量差一个数量级）。
+
+**已知前置与风险**
+
+- 自由窗口需要：Shizuku 授权 + `enable_freeform_support=1` + `force_resizable_activities=1` + **重启**。
+- 国产 ROM 可能自己接管多窗口，AOSP 这两个开关不生效。参照 MagicDesk README：
+  「Windowed launch without Desktop requires Shell access and supporting firmware」，
+  且需要 Android 14+（Managed Desktop 15+）。
+- 备选路线（若 freeform 全灭）：分屏 `windowingMode 4`（兼容性更好，但不可自由缩放）；
+  或自建虚拟显示器 + 抓帧塞进 GNOME 窗口（完全不依赖系统窗口管理，1～2 周）。
+- 全部**真机未验**：`adb devices` 为空。
+
+---
+
+## §33 · 相机「识别不到」复发（2026-12-03 晚 · UNKNOWN，未定位）
+
+**现象（USER_STATED）**：之前相机已经能开（§30 修的是"三份/下半绿"），这次又变成**识别不到**。
+
+**与本次改动的交集（FACT）**：无。
+
+- `git status` 里 assets 只有 `app/src/main/assets/remote/index.html` 变动；
+- `assets/husk/**`（loader、`v4l2-shim`）、`app-rs/src/camera.rs` **一个字节没动**；
+- 本次改的是：实验室 UI、Shizuku 接入、安卓应用枚举、远程桌面的 Nagle/队列/光标。
+
+**两个待查假设（都未验证）**
+
+- **H1 媒体会话**：`$(XDG_RUNTIME_DIR)/husk-media` 缺失会让 `husk-media-session` 退 2，
+  PipeWire/WirePlumber 起不来；而快照抓帧走的是 GStreamer → PipeWire（不是 `camera.sock`），
+  所以"相机打不开"可能是媒体栈塌了，不是 v4l2。
+- **H2 guest 侧 v4l2**：`[v4l2]` 日志缺失或 `STREAMON` 协商失败 → 设备枚举不到。
+
+**需要的证据（真机，一次就能分清）**
+
+```sh
+cat /tmp/doro-startup-stage.log
+ls -ld /tmp/runtime-*/husk-media
+ls -l /dev/video*
+cat /tmp/doro-pulseaudio.log | tail -20
+```
+
+**口径**：UNKNOWN。在拿到上面输出之前，不把这次复发归因到本次改动，也不写"已修复"。
+
+**复现记录**
+
+| 时间 | 状态 | 说明 |
+|---|---|---|
+| 2026-12-03 晚 | 识别不到（约 20 分钟） | 用户报"权限都给了"，期间无代码改动 |
+| 2026-12-03 22:0x | **自己好了** | 用户确认；未做任何操作 |
+
+**这条记录改变了判断**：不是"坏了"，是**间歇性**。能自愈说明更像**启动时序竞态**
+（媒体会话 / v4l2 打开顺序），不是硬故障。下次复发的第一件事不是修，是**抓现场**：
+上面四条日志 + `date`，连抓两次（坏的时候一次、好了之后一次）做对照，
+才能判断是"没起来"还是"起来晚了"。
+
+**不做的理由**：没有现场证据时改它，只会把稳定路径改坏（139 那次的教训）。
+
+## §34 · Claude Code 起不来：不是路径映射写错，是**内联 svc 绕过 shim**（2026-12-03 晚）
+
+**现场（FACT，用户给的 strace）**
+
+```
+[pid 25300] mkdirat(11, "claude-1001", 0700)              = -1 EEXIST
+[pid 25300] newfstatat(AT_FDCWD, "/tmp/claude-1001", ...) = -1 ENOENT
+EEXIST: file already exists, mkdir '/tmp/claude-1001'
+```
+同一批还有 `mkdirat(11,"qwer") = EEXIST` + `newfstatat(AT_FDCWD,"/home/qwer") = ENOENT`。
+
+**读法**：`mkdirat` 带 dirfd，走的是**已经映射好的 fd**（客人侧），说"已经有了"；
+紧随其后的 `newfstatat` 用**绝对路径**，落在**宿主**（安卓根），说"没有"。
+同一个对象两个视图 → 调用方"建了却说没有" → 报 EEXIST 退出。
+
+**为什么绝对路径那条没被映射（FACT + INFERENCE）**
+
+- FACT：`/opt/claude-code/claude` 是 Bun/Zig 的 aarch64 ELF（385 475 840 B，动态链 glibc，
+  `__fxstatat64`/`openat`/`syscall` 都从 libc 导入）。
+- FACT：**可执行段里有 973 处 `svc #0`**（`0xD4000001` 逐段数出来的）。
+  Zig 的 `std.os.linux` 就是内联 `svc`，**不经过 libc**，LD_PRELOAD 拦不到，
+  也不经过 libc 的 `syscall()`（§26 补的那 20 个号是在 `syscall()` 上生效的）。
+- INFERENCE：所以这个进程里**一部分文件操作直接落宿主**（绝对路径的 stat/open），
+  另一部分经 libc 被 shim 映射进 rootfs（带 dirfd 的 mkdir/open，因为 fd 来自已映射的 open）。
+- 已知的两种"裸号"我们都补过：libuv 的 `syscall(SYS_statx)`（有桩）、Rust nix（20 个号）。
+  **内联 svc 是第三种，这两种机制都盖不到。**
+
+**这不是本次改动引入的，也不是 `stat_lib` 的 bug（FACT）**
+
+`ls / stat / dpkg -V / babeljs-7 / sudo / dpkg --audit` 全部正常，说明 libc 那条链是好的；
+同一台机器上 1001 用户的体检：`/opt/claude-code 755 root:root`、`ldd` 缺库 0、
+`sudo -v`=0、`sudo -n true`=0、`dpkg --audit` 干净、DNS+`http=200`。
+
+**两条修法**
+
+- **A 根治（0.0.40）**：拦截层下移一级 —— ①加载器改写 `svc` 站点（每程序 opt-in），
+  或 ②`seccomp(SECCOMP_RET_TRAP)` + SIGSYS 处理改写寄存器后重放（只要路径号白名单）。
+  代价：每条被拦的 stat 多一次信号，跟 §26 的提速方向相反，必须**按程序开关**。
+- **B 不改拦截层（当天可用）**：**宿主路径对齐**。shim 对 `under_root()` 的路径是
+  **原样透传**，所以只要把 `HOME` / `TMPDIR` / cwd 给成 **rootfs 前缀的真路径**
+  （`$NR_ROOTFS/home/qwer` 等），裸 svc 与 shim 两条链看到的是同一个目录，分歧消失。
+  相对路径本来就一致（内核 cwd 就是真目录），所以只有"绝对路径"需要对齐。
+  这就是之前说的"Agent 环境自动对齐"，可以做成 `/usr/local/bin/claude` 的包装脚本，
+  对所有"自己发号"的 CLI 通用。
+
+**待验（真机一条命令）**
+
+```sh
+env | grep -E '^(NR_|HOME|TMPDIR|LD_PRELOAD)'
+cd "$NR_ROOTFS$HOME" && TMPDIR="$NR_ROOTFS/tmp" HOME="$NR_ROOTFS$HOME" claude
+```
+起来 = B 成立，接着把包装脚本做进部署；不起来 = 只剩 A。
+
+## §35 · 「音画同步了，但每隔几秒顿一下」——不在音频桥，在 guest 的**软件视频合成**（2026-12-04 18:2x · 高通 PLE110 实测）
+
+**方法**：用户持续播放，我在主机侧连抓 3 分钟（logcat + `dumpsys media.audio_flinger` + `top -H`）。
+
+**证据 1 · 我们这条桥没饿（FACT）**
+`Track 1299`（pid 28213，`libld`→Java 桥）：44100 Hz、buffer 11025 帧（0.25 s）、延迟 296–377 ms。
+10 秒采样：`Underruns 94040 → 94040` **不涨**；`FrmRdy` 在 5733–9261 之间波动（一直有货）。
+→ AudioTrack 没有欠载，音频链是"一直在喂"的状态。
+
+**证据 2 · 主机呈现侧一帧没丢（FACT）**
+`HuskWD present hb`：171 个心跳，间隔中位数 1.00 s（最大 1.06 s），**fps 中位数 60.4（最低 56.8，最高 62.2）**，`stall=0 drop=0`。
+→ 主机侧不是瓶颈，也没有周期性停顿。
+
+**证据 3 · 热点在软件合成（FACT）**
+`top -H -p 21134`（Firefox 主进程，整进程 103% CPU）：
+`Renderer` 30.0% / **`SwComposite` 26.6%** / `WRRenderBackend#0` 10.0% / `WRSceneBuilderLP#0` 6.6% / `Compositor` 3.3%；
+内容进程 21553（54.5%）里 `dav1d-worker` 在跑（AV1 软解）。
+整机：`load 11.82 / %sys 212%`，swap 已用 9.1 G / 10 G，`kswapd0` 有占用。
+
+**结论（INFERENCE）**：视频帧在 guest 里走的是**纯 CPU 合成**（Software WebRender 的 `SwComposite`：YUV→RGB + 缩放 + 混合全在 CPU）。
+1080p 每帧这么合成，偶尔赶不上一次 → 画面顿一下；音频由 PA 单独喂管道，不受影响 → 所以"音画是同步的，只是隔几秒顿一下"。
+
+**这条排除了什么**：不是 `ContainerAudioBridge` 的读循环、不是 AudioTrack 缓冲、不是主机 WD 的呈现/队列。
+**没有排除**：guest 内 PA 侧 xrun（要看 `/tmp/doro-audio-bridge.log` 的 `max_gap_ms`）、以及 GPU 通道是不是根本没起来（软件 WR 通常意味着 Firefox 拿不到可用的 GL/Vulkan）。
+
+**下一步（按顺序）**
+1. Firefox `about:support` → Graphics：`WebRender` 是 Software 还是 GPU？`Compositing` 是什么？—— 一条就定方向。
+2. 若软件 → 先查 GPU 通道（`/dev/dri`、zink/adreno ICD、`doro-gpu-run` 包装），修通后 `SwComposite` 应该消失。
+3. 若 GPU 通而 Firefox 仍选软件合成 → 试 `gfx.webrender.software=false` / `layers.acceleration.force-enabled`；兜底给 mpv（`vo=gpu`）代替浏览器播。
+
+## §36 · §35 的根因坐实：`DISPLAY` 指空 → Firefox glxtest 失败 → 全软件合成（2026-12-04 18:3x）
+
+**about:support 现场（FACT，用户在机器上翻的）**
+
+| 项 | 值 |
+|---|---|
+| 合成 | `WebRender (Software)` |
+| WEBGL | `blocklisted`，`FEATURE_FAILURE_GLXTEST_FAILED` |
+| VIDEO_HDR | `blocklisted`，同一个代码 |
+| 音频后端 / 采样率 | `pulse-rust` / 44100 |
+| 输出设备 | `Unix FIFO sink /run/doro-audio/pulse-output.pcm`，延迟 `0-0` |
+| 环境变量段 | 只有 `MOZ_*`/`XRE_*`（Firefox 白名单，看不到 MESA/LIBGL）—— 但里面有 **`DISPLAY=:4`** |
+
+**关键一步（FACT）**：`adb shell ps -A | grep -iE "xwayland|Xorg"` → **一个 X 服务器都没有**（44 个 guest 进程）。
+即会话是 Wayland，而 `DISPLAY=:4` 是一个**悬空值**。
+
+**因果链（INFERENCE，逐环都有数据）**
+`DISPLAY=:4` 悬空 → Firefox 的 `glxtest` 按 X11 试一次失败（`FEATURE_FAILURE_GLXTEST_FAILED`）→
+WebGL / VIDEO_HDR 被 gfxInfo 拉黑 → 合成降级 `WebRender (Software)` →
+视频帧逐帧走 `SwComposite`（实测 26.6% CPU）＋ AV1 软解（`dav1d-worker`）→
+整机 `load 11.8 / %sys 212%` → 每几秒赶不上一次 → 画面顿一下；音频由 PA 单独喂管道、
+不受影响（AudioTrack 10 s 内 underruns 不涨、`FrmRdy` 持续有货、主机 `present hb` 60.4 fps `drop=0`）
+→ 就是用户说的「音画同步，但隔几秒顿一下」。
+
+**已改（未出厂、未真机验）**
+
+1. `app/src/main/assets/firefox/doro-firefox`：`DISPLAY` 存在且 `/tmp/.X11-unix/X<n>` 不是 socket 时 `unset DISPLAY`。
+   只影响浏览器启动器，不动全局（有真 X 服务器时行为不变，X11-only 老程序不受影响）。
+2. §23 D1（默认浏览器被顶掉）：`DesktopCompatibility.applyMimeDefaults` 增加 `overwrite`/`desktopExists`，
+   `ensureFirefoxDefaultBrowser` 只在「键缺失」或「当前处理程序指向的 .desktop 不存在」时才写；
+   `LinuxContainerManager` 两处调用点传 `desktopEntryExists(home, it)`。
+   `:app:compileDebugKotlin` + `DesktopCompatibilityTest` 通过（本地）。
+
+**待验**：装新包后 `about:support` 的「合成」应变成 `WebRender`（不再是 Software），
+`WEBGL` 不再 blocklist；同一条视频 `SwComposite` 线程应消失或大幅降低。
+
+**还没解决的上游**：即便 glxtest 通过，高通目前整场会话是 **swrast/llvmpipe**
+（`GpuRuntimeEnvironment.gnomeSessionShell()` 里只有 PANVK 走硬件，`ZINK` 落进 `else`），
+所以「高通也能 zink→Turnip」仍是下一步要单独验的（有 mutter 崩的风险，一次只换一步）。
+
+### §36 补记（18:35）· 「悬空 DISPLAY」假设**被推翻**
+
+用户用 `env -u DISPLAY /usr/local/bin/doro-firefox about:support` 重开了一次（环境变量段里 `DISPLAY` 确实不见了，
+`窗口协议=wayland` 正常），但：
+
+| 决策日志项 | 结果 |
+|---|---|
+| `WEBRENDER` | env = **blocked**，`Blocklisted by gfxInfo`，**仍是 `FEATURE_FAILURE_GLXTEST_FAILED`** |
+| `WEBRENDER_COMPOSITOR` / `_PARTIAL` | 同上 GLXTEST_FAILED |
+| `HW_COMPOSITING` | default=available，env = **blocked，`Acceleration blocked by platform`** |
+| `OPENGL_COMPOSITING` | unavailable，`FEATURE_FAILURE_OPENGL_NEED_HWCOMP` |
+| `GPU #1` | 活动=是，描述=**`See failure log`**，内存=0 |
+
+即：**有没有 DISPLAY，Firefox 都拿不到 GL**。所以「DISPLAY 悬空」不是根因（那条改动本身仍然正确，保留，但不解决问题）。
+真正的卡点在更下一层：guest 里给 Firefox 的 GPU 进程**一个 EGL 上下文都建不起来**
+（`Exhausted GL driver options`），而整场会话按代码本来就是 `swrast/llvmpipe`
+（`GpuRuntimeEnvironment.gnomeSessionShell()` 只有 PANVK 走硬件）。
+
+**下一步只有一个方向**：在 guest 里查 EGL/Mesa 实际能用什么平台（wayland? gbm? surfaceless?），
+再决定是「补 wayland EGL 平台」还是「把高通会话切到 zink→Turnip」。
+两条都要真机验证，都不该在没跑通前塞进正式包。
+
+## §37 · 剪贴板（2026-12-04 18:3x · 用户报「粘贴复制版有一点问题」，未定位）
+
+**现状（代码）**：`WdClipboard` 双向桥只处理 **`text/plain`**：
+- 桌面→安卓：原生事件线程回调 `nativeSetClipboardText` → `setPrimaryClip`
+- 安卓→桌面：`OnPrimaryClipChangedListener` + 回前台两处 `syncToGuest`
+- 回声用 `lastText` 去重
+
+**已知的天然短板（FACT，读代码得出）**
+1. 只同步文本：图片、文件、`text/html`、富文本全部不同步。
+2. 长度没有上限/分片，超长文本一次塞进单帧事件（协议载荷上限未核）。
+3. `lastText` 是单一字符串：连续复制同一段文字（比如在两个窗口间来回复制相同内容）会被当成回声吞掉。
+
+**缺一条**：具体现象（哪边复制 → 哪边粘贴、是否只在重启后失效、是否只有中文/多行出问题）。
+拿到就按上面三条逐个排。
+
+---
+
+## §38 · 浏览器加速问题定界：**平台是通的，是 Firefox 自己探测失败**（2026-12-04 18:5x · PLE110 高通实测）
+
+用户在 guest 终端跑了两份只读探测脚本（`/sdcard/diag.sh`、`/sdcard/diag2.sh`，输出 `/sdcard/r.txt`、`/sdcard/r2.txt`），结论如下。
+
+### 一、平台侧全部正常（FACT，guest 内 python3 + ctypes 直调 libEGL / libvulkan）
+
+```
+client_ext  = ... EGL_EXT_platform_wayland EGL_KHR_platform_wayland ... EGL_MESA_platform_surfaceless
+[default] OK egl=1.5 vendor=Mesa Project
+createContext: ok
+makeCurrent: 1
+GL_RENDERER  = zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))
+GL_VERSION   = OpenGL ES 3.2 Mesa 27.0.0-devel (git-b84f02a451)
+vkEnumeratePhysicalDevices → dev0 name=Adreno (TM) 825 vendor=0x5143 api=1.4.363
+```
+
+即：**zink → Turnip → Adreno 825 这条硬件链路在 guest 里是通的**，任何普通进程都能拿到硬件 GL。
+
+### 二、会话环境确实是 zink（推翻两条旧判断）
+
+```
+doro_gpu_mode=zink  doro_gpu_capability=kgsl  DORO_GPU_RUNTIME=1
+MESA_LOADER_DRIVER_OVERRIDE=zink  GALLIUM_DRIVER=zink
+VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json
+FD_FORCE_KGSL=1  TU_DEBUG=sysmem  GSK_RENDERER=cairo
+```
+
+要纠正的两条旧结论：
+
+1. **「高通路线整场会话是 swrast/llvmpipe」是错的。** 依据 `GpuRuntimeEnvironment.gnomeSessionShell()` 只有 PANVK 走硬件就下的判断，与运行时不符——实际下发的是 `gpu-env` 那份（zink）。写的和跑的不是同一条路，需要另查是谁下发的。
+2. **§36「悬空 DISPLAY」不只是被推翻，连取证手段都是错的。** `Xwayland` 在跑（PID 31157），`DISPLAY=:2`，`/tmp/.X11-unix/X2` 是 socket。之前用 `adb shell ps -A | grep -i xwayland` 得到空结果，是因为 **adb 的 ps 根本看不见 guest 进程**（整个 guest 只有 `husk-bridges` 一个进程对 adb 可见），那个判据无效，以后不能再用。
+
+### 三、`/opt/firefox/glxtest` 不存在（阻断原有取证路径）
+
+这版 Firefox 没有独立 `glxtest` 二进制，`FEATURE_FAILURE_GLXTEST_FAILED` 是**进程内**探测产生的，外部复现不了。
+剩下的取证路只有两条：`MOZ_LOG=GfxInfo:5,Widget:5` 抓 stderr；或直接上 force prefs 做 A/B。
+
+### 四、「终端出中文」是误判，不是产品 bug（**不要改 fcitx 默认**）
+
+现象：我用 adb 往 guest 终端注入打字，`/` 变成 `、`、`.` 变成 `。`（`sh /sdcard/a` → `sh 、sdcard、a`），`input text` 和 `input keyevent` 都一样。
+
+但**用户本人用键盘打同一条命令是完全正确的**：
+
+```
+qwer@localhost:~$ { ls /usr/lib/aarch64-linux-gnu/dri/; echo ---; ls /usr/share/...
+```
+
+所以转换发生在 **adb 注入路径**（`input text`/`input keyevent` → app → guest），不在 guest 输入法。
+`tools/guest-config/fcitx5-profile` 里 `DefaultIM=pinyin` 看着像元凶，但把它改成 `keyboard-us` **会把默认中文输入删掉，是倒退**，且解决不了注入问题。
+
+- 结论：不改 `DefaultIM`。
+- 要修的是注入方式：走 guest 侧的 `xdotool`/`wtype`（若有）或把命令写进 `/sdcard/*.sh` 让用户/自启动执行，不要用 `input text` 打长命令。
+- 附带待查：`tools/guest-config/fcitx5-profile` 在整个仓库里**没有任何构建脚本引用**，而 guest 里 `~/.config/fcitx5/` 只有 `conf/`、没有 `profile`——这份配置到底有没有生效，存疑（UNKNOWN）。
+
+### 五、内存（与「隔几秒顿一下」相关，FACT）
+
+```
+MemTotal 11,438,804 kB   MemAvailable 1,804,780 kB
+SwapTotal 10,485,756 kB  SwapFree 1,810,408 kB   (ZRAM 3.1 GB 物理承载 9.0 GB)
+loadavg 7.94 7.64 8.88
+```
+
+swap 用掉 8.7/10.2 GB、可用只剩 1.8 GB。软件视频合成之外还叠了一层换页，这两者会互相放大停顿。
+
+### 待办（并入 0.0.40 / 周末批）
+
+- [ ] 查清 `/etc/husk/gpu-env`（zink）与 `GpuRuntimeEnvironment.gnomeSessionShell()`（swrast）谁才是真正生效的那份，把矛盾消掉
+- [ ] Firefox：`MOZ_LOG` 抓一次 GPU 进程失败原因，再决定补 EGL 平台还是加 force prefs
+- [ ] `TU_DEBUG=sysmem` 是否可去（关掉了 Turnip tiled/UBWC 快路径）——潜在提速点，需真机 A/B
+
+---
+
+## §39 · Firefox 加速失败的真实位置：**它自己的 EGL 探测起不来，但系统 EGL 是好的**（2026-12-04 19:1x · PLE110 高通实测）
+
+### 0. 先纠正 §38 的一个错误
+
+Firefox 161 的探测二进制不叫 `glxtest`，叫 **`/opt/firefox/gfxtest`**（45776 B，存在且可执行）。§38 里「glxtest 不存在」是因为找错了名字，不是缺失。
+
+### 1. Firefox 自己的探测：EGL 起不来（FACT）
+
+```
+$ ./gfxtest glx          → WARNING libEGL initialize failed / ERROR No visuals found
+$ ./gfxtest glx -w       → WARNING libEGL initialize failed / ERROR EGL test failed (TEST_TYPE EGL)
+$ EGL_LOG_LEVEL=debug MESA_DEBUG=1 ./gfxtest glx -w   → 没有任何 Mesa 调试输出
+$ VK_LOADER_DEBUG=error,warn ./gfxtest glx -w         → 没有任何 Vulkan loader 输出
+```
+
+Mesa 调试和 Vulkan loader 调试**都一声不响**，说明失败发生在「拿到一个可用的 EGLDisplay」之前，没进到 Mesa 的驱动选择阶段。
+
+### 2. 同一环境下，系统 EGL 完全正常（FACT，python3 + ctypes 直调）
+
+```
+client_ext: ... EGL_EXT_platform_wayland EGL_KHR_platform_wayland ... EGL_MESA_platform_surfaceless
+wl_display_connect: OK
+eglGetPlatformDisplayEXT: 有（经 eglGetProcAddress）
+wayland      disp=ok init=1 err=0x0000 vendor: Mesa Project
+surfaceless  disp=ok init=1 err=0x0000 vendor: Mesa Project
+x11          disp=ok init=1 err=0x0000 vendor: Mesa Project
+createContext ok / makeCurrent 1
+GL_RENDERER = zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))
+```
+
+即：**系统能给 FireFox 需要的一切，但 Firefox 的探测程序拿不到。**
+
+### 3. 一条硬约束（FACT，用 Firefox 自己的 gfxtest 测的）
+
+```
+./gfxtest vulkan -d /dev/dri/renderD128 → VULKAN_SUPPORTED FALSE
+./gfxtest vaapi  -d /dev/dri/renderD128 → （空输出）
+```
+
+→ **本机没有硬件视频解码可用**：Turnip 无 VK 视频解码扩展、没有 VAAPI 驱动。
+视频永远是软解（实测内容进程里跑的是 `dav1d-worker`，AV1 软解）。这条决定了很多「优化」方向是死路。
+
+### 4. about:support 实测（截图读数）
+
+表格里**所有** feature 都是 `env blocked / Blocklisted by gfxInfo / FEATURE_FAILURE_GLXTEST_FAILED`：
+`WEBRENDER_* / DMABUF / DMABUF_WEBGL / GL_NORM16_TEXTURES / MESA_THREADING / WEBGL / VIDEO_HDR / ACCELERATED_CANVAS2D / HARDWARE_VIDEO_*`。
+另外三条独立原因：
+- `HARDWARE_VIDEO_DECODING` → runtime `unavailable`，`Requires DMABUF`（FEATURE_FAILURE_REQUIRES_DMABUF）
+- `HARDWARE_VIDEO_DECODING_VULKAN` → user `disabled`，被 pref `media.hardware-video-decoding.vulkan.enabled` 关着（底层也不支持，见 §3）
+- `WEBRENDER_DCOMP_PRESENT` → `Requires GPU process`（FEATURE_FAILURE_NO_GPU_PROCESS）
+- `CANVAS_RENDERER_THREAD` → `Thread unsafe GL`
+
+**所有问题只有一个上游：glxtest（gfxtest）失败 → gfxInfo 把整张表拉黑。**
+
+### 5. 强行开硬件 WebRender 会崩（FACT，已回滚）
+
+往 `user.js` 追加：
+```
+user_pref("gfx.webrender.all", true);
+user_pref("gfx.webrender.software", false);
+user_pref("webgl.force-enabled", true);
+user_pref("gfx.x11-egl.force-enabled", true);
+```
+→ Firefox 启动即 `ExceptionHandler::GenerateDump`（minidump generation failed），主进程死。
+已用备份 `/tmp/user.js.bak` 还原，`grep -c webrender.all user.js` = 0。
+**结论：不能硬掰，必须让 gfxtest 自己能过。**
+
+### 6. EGL 库层面的一个可疑点（部分 FACT）
+
+```
+nm -D libEGL.so.1        → eglGetDisplay / eglGetPlatformDisplay / eglInitialize
+                           （没有 eglGetPlatformDisplayEXT）
+nm -D libEGL_mesa.so.0   → 也没有 eglGetPlatformDisplay（Mesa 侧走 EXT 名）
+```
+用 `LD_LIBRARY_PATH` 指向 Mesa 的 libEGL 直接绕过 glvnd 派发，gfxtest **仍然失败**（说明不是"选错库"这么简单；也可能是 husk 加载器没采纳 LD_LIBRARY_PATH）。这条留待下轮。
+
+### 7. 音频侧：已排除（FACT）
+
+在 guest 里放 25 秒 440 Hz 纯音，用 `parec --device=doro_android.monitor` 抓 PA 实际送进管道的数据，逐 10 ms 窗算 RMS：
+
+```
+frames=1098970 secs=24.92
+median_rms=15622.9 min=12448.8 max=18620.5
+dropouts(<30% median) = 0
+```
+同时桥接 `underruns=2` 全程不涨。→ **音频链没有断点**；「每几秒卡一下」只能出在视频侧（软解 + 软件合成）。
+
+### 8. 本次新增的自助通道（重要）
+
+- `/sdcard/watch.sh`：每 1 秒轮询 `/sdcard/cmd.sh`，执行后把输出写到 `/sdcard/out.txt`
+- `~/.config/autostart/doro-agent.desktop`：会话启动时自动起上面这个 watcher
+- 用法：`adb push x.sh /sdcard/cmd.sh` → `sleep` → `adb shell cat /sdcard/out.txt`
+- 意义：**不再需要用户手动敲命令**；且跨会话重启存活（前提是 autostart 生效，未单独验证过重启后的表现）
+
+### 下一步（唯一有意义的）
+
+让 `gfxtest` 能创出 EGLDisplay。它和 python 的差别只在「谁来 dlopen、用什么方式拿 eglGetPlatformDisplay*」，
+下一步用 `strace -f -e trace=openat,dlopen` 抓 gfxtest 的 dlopen 序列，和 python 的逐行对比，找出分叉点。
+在这之前不要再动 user.js 的 gfx.* 强制项（会崩）。
+
+---
+
+## §40 · 浏览器两个故障：一个修好并入包，一个确认是上游问题（2026-12-04 20:2x · 收尾）
+
+### A. 默认浏览器被顶掉 —— 代码已修，跨会话验证未做
+
+- 修法（已在装机的这一版里）：`applyMimeDefaults` 增加 `overwrite` / `desktopExists`，
+  只在「键缺失」或「关联指向的 .desktop 已不存在」时才写 → 用户自己设的默认不会被覆盖。
+- 真机现值正确：`xdg-mime query default text/html` = `firefox.desktop`，
+  `x-scheme-handler/https` = `firefox.desktop`。
+- **未验证**：跨会话重启后是否仍不被覆盖。重启会话会把进容器的命令通道一起杀掉
+  （见 §39.8），所以留到打包那一次一并验。**这一条不算通过。**
+
+### B. 视频「每几秒顿一下」 —— 已修（换解码器），待长视频确认
+
+前提（FACT，用 Firefox 自己的 gfxtest 测）：本机**没有**硬件视频解码。
+
+```
+gfxtest vulkan -d /dev/dri/renderD128 → VULKAN_SUPPORTED FALSE
+gfxtest vaapi  -d /dev/dri/renderD128 → 空输出
+```
+
+所以全部软解。软解里最贵的是 AV1（现场内容进程跑的就是 `dav1d-worker`）。
+改法：`user_pref("media.av1.enabled", false);`，站点回落到 H.264/VP9。
+
+- 已写进 `LinuxHub-2.0/app/src/main/assets/firefox/user.js`（随包发，重新初始化也在）
+- 已在真机 /opt/firefox/doro-profile/user.js 上生效并重启，**不崩**
+- 真机验证：命令行拉起 Firefox 打开 H.264 视频 → 正常播放到 `0:10/0:10`，画面正常
+- **未验证**：原来会卡的网站/长视频上，卡顿是否消失（需要人眼听看）
+
+### C. GPU 加速：确认卡在**上游**，本轮不再追
+
+一句话：**Firefox 的所有图形特性被同一个上游失败堵死，且无法用 pref 绕过。**
+
+```
+about:support 决策日志（每一项都是同一个原因）：
+  WEBRENDER / WEBRENDER_COMPOSITOR / WEBRENDER_PARTIAL / DMABUF / DMABUF_WEBGL
+  GL_NORM16_TEXTURES / MESA_THREADING / WEBGL / VIDEO_HDR / ACCELERATED_CANVAS2D
+  HARDWARE_VIDEO_DECODING*      → env blocked / Blocklisted by gfxInfo
+                                  FEATURE_FAILURE_GLXTEST_FAILED
+  HW_COMPOSITING                → Acceleration blocked by platform
+  OPENGL_COMPOSITING            → FEATURE_FAILURE_OPENGL_NEED_HWCOMP
+```
+
+关键对照实验（这是判定「上游问题」的依据）：
+
+| 谁去 init EGL | 结果 |
+|---|---|
+| Firefox 自带 `/opt/firefox/gfxtest glx -w` | `libEGL initialize failed` / `EGL test failed`（且 Mesa/Vulkan 调试日志一声不响，说明没走到驱动层） |
+| 我自己写的 C 程序（同样的 dlopen + dlsym + eglGetDisplay + eglInitialize） | `display=0x… init=1 egl=1.5 vendor=Mesa Project`；wayland 平台 `init_wl=1` |
+| python3 + ctypes 直调 libEGL | wayland / surfaceless / x11 三个平台 `init=1`，`GL_RENDERER = zink Vulkan 1.4(Adreno (TM) 825 (MESA_TURNIP))` |
+
+**同样的调用，我们写的能通，Firefox 的 gfxtest 不通 → 差别在 gfxtest 内部，不在系统/驱动/环境。**
+
+绕过的尝试（都失败，已全部回滚，备份在 `/tmp/user.js.bak`）：
+
+- `gfx.webrender.software=false` + `gfx.webrender.all` + `webgl.force-enabled` + `gfx.x11-egl.force-enabled`
+  → Firefox 启动即 `ExceptionHandler::GenerateDump`（minidump），主进程死
+- 只留 `gfx.webrender.software=false` → 不崩，但决策日志仍全是 `GLXTEST_FAILED`，
+  且 runtime 变成 `WebRender disabled`（把软件 WebRender 也关了，更差）
+- `LD_LIBRARY_PATH` 指向 Mesa 的 libEGL 绕过 glvnd 派发 → 行为不变（husk 加载器不接受该路径覆盖）
+
+顺带确认的库层事实：
+`libEGL.so.1`(glvnd 1.7.0) 导出 44 个 egl* 符号，**不含 `eglGetPlatformDisplayEXT` 也不含 Mesa 私有的
+`eglGetDisplayDriverName`**（只能经 `eglGetProcAddress` 取到）；而 `libEGL_mesa.so.0` 作为 glvnd
+vendor 库不导出任何 `egl*` 公共符号。
+
+### D. 后续要开 GPU 的话，只有这三条路（建议，未做）
+
+1. **修 gfxtest 与 libEGL 的握手**：需要知道 gfxtest 具体在哪一步放弃。
+   下一步能把 Mesa 日志打到出来（或给 glvnd 补一个导出 `eglGetDisplayDriverName` /
+   `eglGetPlatformDisplayEXT` 的垫片）就能定位。属于 husk 侧 / 发行版打包侧工作。
+2. **换一个自带 GL 栈的浏览器**：Chromium 走 ANGLE，可以直连 Vulkan(Turnip)，
+   绕开 gfxInfo 这套 Linux blocklist。这跟「用户抱怨很多应用需要 Google 内核浏览器」是同一件事。
+3. **播放器侧**：mpv `--vo=gpu --gpu-api=vulkan` 直接用 Turnip，做「看视频」的兜底方案。
+
+### 当前设备状态
+
+- `/opt/firefox/doro-profile/user.js`：原始备份 `/tmp/user.js.bak`；当前 = 备份 + `media.av1.enabled=false`
+- Firefox 正在运行（H.264 视频可正常播放）
+- 命令通道 `/sdcard/watch.sh` 运行中（20:10:25 起）；**注意：会话重启后不会自动恢复（XDG autostart 不生效），需要用户手动 `nohup sh /sdcard/watch.sh >/dev/null 2>&1 &`**
+- 未打包、未提交、未发 release
+
+---
+
+## §41 硬解在 Qualcomm 上为什么是死的：桥把组件名写死成 MTK（2026-12-04）
+
+### A. 结论（FACT）
+
+**不是「本机不能硬解」，是我们的视频桥硬编码了联发科的 Codec2 组件名。**
+高通机上 `AMediaCodec_createCodecByName("c2.mtk.avc.decoder")` 返回 null，
+于是 OPEN 失败、一帧都解不出来 —— 而 socket 照建、`capabilities.txt` 照写 `ready`，静默失败。
+
+### B. 判定过程（每一步都可复现）
+
+1. **假证据纠正**：先前记的「`gfxtest vaapi` 空 → 本机不可能硬解」是错的。
+   `vainfo` 不带参数时直接 **SIGSEGV（rc=139）**，一个字节都不打印；带上设备就正常：
+
+   ```
+   $ LIBVA_DRIVER_NAME=husk vainfo --display drm --device /dev/dri/renderD128
+   libva info: va_openDriver() returns 0
+   vainfo: Driver version: husk
+   vainfo: Supported profile and entrypoints
+         VAProfileH264Main               : VAEntrypointVLD
+         VAProfileH264High               : VAEntrypointVLD
+         VAProfileH264ConstrainedBaseline: VAEntrypointVLD
+   rc=0
+   ```
+
+2. **硬件在**（`/vendor/etc/media_codecs.xml`，0644 可直接读）：
+   `c2.qti.avc.decoder` / `c2.qti.hevc.decoder` / `c2.qti.vp9.decoder` / `c2.qti.av1.decoder`
+   —— 全硬件，**整表 `mtk` 命中 0 次**。
+
+3. **桥在跑**：`husk-bridges` 进程活着，`/run/husk/video.sock` 存在，
+   guest 里任何用户都连得上（真机验证 `CONNECT_OK`）。
+
+4. **决定性 A/B（直接说协议，不经过任何客户端）**：在 guest 里
+   `python3` 连 `/run/husk/video.sock`，发同一行 OPEN，只换 `codec=`：
+
+   ```
+   PING  -> PONG bridge=video-v1
+   MTK   -> OPEN_ERROR AMediaCodec_createCodecByName(c2.mtk.avc.decoder) failed
+   QTI   -> OPEN_ERROR v1 bridge requires c2.mtk.avc.decoder, got c2.qti.avc.decoder
+   ```
+
+   两道闸门：**白名单只收 MTK 名字**；就算给了高通名，`create_by_name` 也拿不到。
+
+5. **代码位置**（改前）：
+   - `runtime/crates/va-driver/src/video_client.rs:95`、`lib.rs:1099`：OPEN 行写死 `codec=c2.mtk.avc.decoder`
+   - `app-rs/src/video/bridge.rs:212-218`：`mime != video/avc` 和 `wanted != "c2.mtk.avc.decoder"` 两条硬白名单
+   - `app-rs/src/video/bridge.rs:252-259`：`actual != wanted` 直接报错（即使兜底成功也会被这条打死）
+   - `app-rs/src/video.rs:498-504`：mime → `c2.mtk.*` 的映射（**这条路径本来就有 createDecoderByType 兜底**，所以只有桥是死的）
+
+### C. 为什么只有高通出问题、天玑不出
+
+所有 VA / 视频桥的证据都是 RMX3357（MT6893，联发科）上做的（见 383 号证据）。
+MTK 上 `c2.mtk.avc.decoder` 真实存在，写死也能跑；换到 SM8735（高通）名字对不上，整链静默失效。
+
+### D. 改法（本轮已落地，最小面）
+
+只改 `app-rs/src/video/bridge.rs`，**不动客人侧 va-driver**（保留旧驱动兼容）：
+
+1. `codec=` 变成可选；空或 `auto` 就不按名字找。
+2. 先 `createCodecByName`，拿不到就 `createDecoderByType(mime)` 兜底 ——
+   和 `video.rs` 里已经验证过的写法一致，也是唯一跨 MTK / 高通 / AOSP 都成立的取法。
+3. 删掉两条白名单；`actual != wanted` 从「报错」改成「记 `codec-substituted` 日志」。
+4. `OPEN_READY` 和日志里报**实际**选中的组件名（`codec_name: actual`），
+   以后一眼就能看出跑的是哪个解码器。
+
+`husk-bridges` 新产物：sha256 `870bdb8a76cc8341667194a2fcf959bac53c646a5c2375b6a97058b2cb8c5e9a`（679040 B），
+已换进 `LinuxHub-2.0/app/src/main/assets/husk/arm64-v8a/husk-bridges`。
+
+### E. 未验证 / 待办
+
+- **NOT VERIFIED**：真机重装后用 A/B 脚本重跑，确认 `OPEN_READY ... codec=c2.qti.avc.decoder`（本轮装机后被命令通道打断，见 §39.8）。
+- 待办：`va-driver` 侧 OPEN 行还写着 mtk 名字（靠兜底能过），下一轮顺手改成 `codec=auto`。
+- 待办：VA 驱动只广告 H.264 Main/High/CB；HEVC / VP9 / AV1 的 profile 表没补，
+  所以网页里的 HEVC/VP9/AV1 仍然只能软解。
+- 待办：Firefox 要用上它还需要 `media.ffmpeg.vaapi.enabled` + `video-cpu` 通道（像素走控制 socket、不依赖 EGL/dmabuf）。
+- 合成仍是软件（§39 的 `GLXTEST_FAILED` 是另一个问题），所以「硬解通了」≠「播放不卡」，
+  只能说解码这块不再是 CPU 大头。
+
+---
+
+## 42 · 默认浏览器「设了不是默认」——最终归因（2026-12-04，与 §26 的 5 倍提速合并到下一轮）
+
+> 用户原话：「很多机制是不是都能跟 PRoot 一样，但你要自己弄很多操作机制」。
+> 结论：**这条链的病根不在 mimeapps，而在「同一件事有两套身份/两套真值」**。
+> 定性与 §26（loader 缓存导致 139）不同源，但**同一轮修**，因为它们都要动 runtime。
+
+### 42.1 现象
+
+Firefox 设置页常显「Firefox 不是您的默认浏览器」，点「设为默认」无效；每次重启容器回到原样。
+GNOME/`gio` 侧同时显示默认是正确的 —— 两边给出的答案长期不一致。
+
+### 42.2 证据（真机 RMX3357→PLE110，`/sdcard/Android/data/com.linuxhub.myth/files/doro-mimeapps.log`）
+
+```
+21:43:53 AUDIT fixed-owner uid=1001            ← 宿主写入的家目录文件，guest 里是 root 的
+21:43:53 AUDIT stat 1001:1001 777 /home/qwer/.config
+21:43:53 AUDIT stat 1001:1001 666 /home/qwer/.config/mimeapps.list
+21:55:39 AUDIT KEY text/html=firefox.desktop;            (四条 key 全对)
+21:55:57 guard   changed=yes removedUserApps=1            ← 用户点「设为默认」→ GLib 造副本 → 我们删掉
+22:01:55 userApps=1/normalized=0 stale=userapp-Firefox-QB4VZ3.desktop Exec=/usr/local/bin/doro-firefox %u
+22:01:55 AUDIT KEY text/html=userapp-Firefox-QB4VZ3.desktop;
+22:01:56 AUDIT gio Default application for “text/html”: firefox.desktop   ← 指着 userapp，却解析回 firefox.desktop
+```
+
+### 42.3 三层原因（按发现顺序，全部真机复现过）
+
+1. **归属分裂**：App（宿主进程）写进 `/home/<user>` 的文件，在 guest 里是 `root:root`、`0700/0644`。
+   GIO 改默认程序 = 写临时文件 + `rename` 覆盖，卡的是**目录写权限**，失败时**静默返回 FALSE**。
+   → 用户点一次「设为默认」什么都不会发生。
+   同族问题已经出现过四次：`/tmp/runtime-husk`（pulseaudio 报「属于 uid 0」）、`/tmp/claude-1001`
+   （EEXIST 后 ENOENT）、`mimeapps.list`、`~/.local/share/applications`。**这不是四处 bug，是一个机制缺口。**
+2. **两个 desktop id 打架**：用户的点击让 GLib 为 Firefox 生成了
+   `~/.local/share/applications/userapp-Firefox-<hash>.desktop` —— 那是**浏览器自己的 id**；
+   我们过去把它当「隐藏副本」删掉并把 mime 改回 `firefox.desktop`。
+   于是系统说「默认是 firefox.desktop」、浏览器说「我的 id 是 userapp-xxx，不是我」→ 永远不是默认。
+   **删得越勤，越对不上。**
+3. **最后一块拼图（未修，下一轮 3 行）**：`~/.local/share/applications/mimeinfo.cache` 没有重建。
+   mimeapps 指向 `userapp-Firefox-QB4VZ3.desktop`，GIO 判它「不在候选表里」→ 回退到 `/etc/xdg/mimeapps.list`
+   的值（`firefox.desktop`）→ 于是同一份配置，`mimeapps.list` 和 `gio` 给出两个答案。
+
+### 42.4 本轮已落地（真机已装，sha `e7c...` 见 APK 记录）
+
+- 每次会话启动的 guest 自检：`stat` 归属 + `gio mime` + 四条 key 逐条落日志；发现归属不对**就地 chown**
+  （`AUDIT fixed-owner`）。日志双写 `/tmp/doro-mimeapps.log` 与外部私有目录，**adb 直接读，不必进 guest**。
+- `update-desktop-database` 缺失时按 `.desktop` 自建 `mimeinfo.cache`（目前只做了系统目录）。
+- `userapp-Firefox-*` **不再删除**，改为就地归一化内容（Exec 走 `doro-firefox`、有 `MimeType`、无 `NoDisplay`）。
+- `doro-firefox` 补 `GIO_LAUNCHED_DESKTOP_FILE(_PID)`。
+
+### 42.5 下一轮（与 §26 的 5 倍提速同一批，动 runtime，一次做完）
+
+1. **把归属统一进 shim，而不是 App 逐处 chown**（PRoot `fake_id0` 的等价物）：
+   `own_lookup` 的默认值从「一律 0:0」改为按路径前缀 —— `/home/<user>/**`、`/tmp/**`、`/run/user/**`
+   → 会话用户；`/usr` `/etc` `/opt` 仍 `0:0`。做完之后 App 侧全部 chown/权限补丁可以删。
+2. `~/.local/share/applications/mimeinfo.cache` 一并重建（3 行，先做这个就能验证 §42.3-3）。
+3. 验收（必须真机，不许只看代码）：
+   - Firefox 设置页亲眼从「不是默认」变「是默认」；重启容器后仍是默认；
+   - 冷启动 3 次不出现 139；
+   - `npm -v` / `claude --version` / `sudo -v` / 装一次 deb / 微信启动，五项全过才算过。
+4. 顺带：`gnome-control-center` 的「默认应用」面板若显示两个 Firefox（`firefox.desktop` 与归一化后的 userapp），
+   属于外观去重问题，记在这里，不阻塞。
+
+### 42.6 与 §26 的关系（为什么合并）
+
+两条都要改 loader/shim，都要真机冷启动回归，都要防 139。
+分开做要跑两遍同一套回归，合并做一次到位。
