@@ -1826,6 +1826,19 @@ pub unsafe fn set_guest_cwd() {
         if inside {
             return;
         }
+        // 共享存储（/sdcard、/storage）和 /proc、/dev、/sys 一样，是这个模型里
+        // guest 能真正站进去的目录。继承到这种 cwd 的子进程必须原地不动。
+        //
+        // 少了这一条：`cd /sdcard/…; mkdir rel` 中的 mkdir 是 exec 出来的新进程，
+        // 它一启动就被这里 chdir 到 guest 根，于是所有相对路径都落到 `/`。
+        // 实测 PLE110 2026-12-05：/bin/pwd 打印 `/`，`mkdir rel` 建出 /rel 而
+        // rc=0；`mkdir -p` 的中间目录同样掉进 rootfs。
+        if shared_storage(&real[..rl]) {
+            return;
+        }
+        if pseudo_path(&real[..rl]) && passthrough(&real[..rl]) {
+            return;
+        }
     }
     let mut buf = [0u8; PATH_MAX];
     let n = g.len().min(PATH_MAX - 1);
@@ -1920,7 +1933,84 @@ unsafe fn abs_guest(path: *const CChar, out: &mut [u8; PATH_MAX]) -> Option<usiz
     Some(n)
 }
 
-unsafe fn abs_guest_raw(path: *const CChar, out: &mut [u8; PATH_MAX]) -> Option<usize> {
+/// 是否落在宿主共享存储树里（`/sdcard`、`/storage`）。与 `shared_storage()` 同一套前缀。
+fn shared_prefix(p: &[u8]) -> bool {
+    for root in [b"/sdcard".as_ref(), b"/storage".as_ref()] {
+        if p == root || (p.len() > root.len() && &p[..root.len()] == root && p[root.len()] == b'/')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 共享存储路径的**词法折叠**：去掉 `.`，`..` 就地回退，折出根就放弃（返回 None）。
+///
+/// 为什么必须折叠：`/sdcard` 和 `/storage` 是透传给宿主内核的树，而这个模型里没有
+/// bind mount，`..` 一旦交给内核就可能爬到宿主 `/`（`/sdcard/../../system`）。所以
+/// `shared_storage()` 对**含 `..` 的路径一律拒绝透传**。代价是所有依赖 `mkdir -p` /
+/// `realpath` / `cd ..` 的程序在 /sdcard 上直接坏掉，实测（PLE110，2026-12-05）：
+///
+/// ```text
+/// mkdir  /sdcard/…/files/tmp/p2      → rc=0，目录真的出现
+/// mkdir -p /sdcard/…/files/tmp/p1    → rc=0，目录没出现（静默失败）
+/// stat /sdcard/…/files/tmp/..        → ENOENT
+/// ```
+///
+/// 折叠之后**再判一次前缀**：仍落在 `/sdcard`/`/storage` 内就正常透传（用折叠后的
+/// 路径），折出界（`/sdcard/../../system` → `/system`）则照旧拒绝。这样既保住
+/// "不能爬出共享树"的安全性质，又让 `..` 在树内正常工作。
+///
+/// 已知取舍：`/sdcard/a/link/..` 这种"链接指向别处"的情形，词法折叠与内核语义不同
+/// （前者回到父目录、后者回到目标目录的父目录）。共享存储里几乎没有这种布局，而
+/// 现在的行为是直接 ENOENT，所以先按词法来。
+fn shared_collapse(p: &[u8], out: &mut [u8; PATH_MAX]) -> Option<usize> {
+    if !shared_prefix(p) {
+        return None;
+    }
+    if !p.iter().any(|c| *c == b'.') {
+        return None; // 常见路径快速返回
+    }
+    let mut n = 0usize;
+    let mut lvl = [0usize; 64];
+    let mut depth = 0usize;
+    let mut folded = false;
+    for comp in p.split(|c| *c == b'/') {
+        if comp.is_empty() || comp == b"." {
+            continue;
+        }
+        if comp == b".." {
+            folded = true;
+            if depth == 0 {
+                return None; // 折出根：交给上层继续拒绝
+            }
+            depth -= 1;
+            // 回退到上一层：n 必须取「新的最后一段」的末尾。
+            // lvl[i] 存的是第 i 段结束时的写入位置（depth 恒等于已写入段数），
+            // 所以新 depth 的上一段末尾是 lvl[depth - 1]；depth 归零就是根。
+            // 早期写成 lvl[depth] - 1（取的是刚被删掉那段的倒数第二个字节），
+            // 会把 /…/files/tmp/.. 折成 /…/files/tm —— 少了字母的垃圾路径。
+            n = if depth == 0 { 0 } else { lvl[depth - 1] };
+            continue;
+        }
+        if depth >= lvl.len() || n + 1 + comp.len() >= PATH_MAX {
+            return None;
+        }
+        out[n] = b'/';
+        n += 1;
+        out[n..n + comp.len()].copy_from_slice(comp);
+        n += comp.len();
+        lvl[depth] = n;
+        depth += 1;
+    }
+    if !folded || n == 0 || !shared_prefix(&out[..n]) {
+        return None;
+    }
+    Some(n)
+}
+
+/// 主体实现（不做共享存储折叠）。保持原名语义给内部调用者用。
+unsafe fn abs_guest_raw_unfolded(path: *const CChar, out: &mut [u8; PATH_MAX]) -> Option<usize> {
     if path.is_null() {
         return None;
     }
@@ -1953,6 +2043,16 @@ unsafe fn abs_guest_raw(path: *const CChar, out: &mut [u8; PATH_MAX]) -> Option<
     out[..c.len()].copy_from_slice(c);
     out[c.len()] = b'/';
     out[c.len() + 1..n].copy_from_slice(s);
+    Some(n)
+}
+
+unsafe fn abs_guest_raw(path: *const CChar, out: &mut [u8; PATH_MAX]) -> Option<usize> {
+    let n = abs_guest_raw_unfolded(path, out)?;
+    let mut tmp = [0u8; PATH_MAX];
+    if let Some(m) = shared_collapse(&out[..n], &mut tmp) {
+        out[..m].copy_from_slice(&tmp[..m]);
+        return Some(m);
+    }
     Some(n)
 }
 
@@ -6465,6 +6565,15 @@ unsafe fn fd_visible_path(fd: CInt) -> bool {
     {
         return true;
     }
+    // 共享存储（/sdcard、/storage）是这个模型里唯一按名字让 guest 看见并写进去的
+    // 宿主树，它的 fd 必须和 /proc、/dev 一样能 fchdir。以前这里只看 pseudo_path，
+    // 于是 /sdcard 上的 fd 一律 EACCES —— 后果是 coreutils 的 `mkdir -p` 在
+    // 「mkdir 建好一级 → 打开它 → fchdir 进去」的第二步就死掉，报
+    // "cannot create directory …: Permission denied"，可目录其实已经建出来了
+    // （实测 PLE110 2026-12-05：MKDIR rc=0，紧接着 FCHDIR fd=3 visible=0）。
+    if shared_storage(&real[..rn]) {
+        return true;
+    }
     pseudo_path(&real[..rn]) && passthrough(&real[..rn])
 }
 
@@ -6801,9 +6910,28 @@ where
 
 #[no_mangle]
 pub unsafe extern "C" fn mkdir(path: *const CChar, mode: CInt) -> CInt {
+    // 临时诊断（NR_DEBUG2）：mkdir -p 在 /sdcard 上 rc=0 却没建出目录，
+    // 需要在把路径交给内核之前看到它到底是什么。
+    if verbose_on() {
+        let mut cw = [0u8; PATH_MAX];
+        let cl = cwd_into(&mut cw);
+        dbg(&[b"MKDIR cwd=", &cw[..cl], b" path=", bytes(path), b"\n"]);
+    }
     let r = pathop(AT_FDCWD, path, false, |fd, p| {
+        if verbose_on() {
+            dbg(&[b"MKDIR->kernel fd="]);
+            dbgn(&[], fd as i64);
+            dbg(&[b" p=", bytes(p), b"\n"]);
+        }
         syscall4(SYS_MKDIRAT, fd as usize, p as usize, mode as usize, 0)
     });
+    if verbose_on() {
+        dbg(&[b"MKDIR rc="]);
+        dbgn(&[], r as i64);
+        dbg(&[b" errno="]);
+        dbgn(&[], *__errno_location() as i64);
+        dbg(&[b"\n"]);
+    }
     if r == 0 {
         paths_invalidate();
         own_note_path(AT_FDCWD, path);
@@ -6818,7 +6946,13 @@ pub unsafe extern "C" fn mkdirat(dirfd: CInt, path: *const CChar, mode: CInt) ->
     if verbose_on() {
         dbg(&[b"MKDIRAT fd="]);
         dbgn(&[], dirfd as i64);
-        dbg(&[b"  path=", bytes(path), b"\n"]);
+        dbg(&[b"  path=", bytes(path), b"  real="]);
+        let mut rr = [0u8; PATH_MAX];
+        match fd_real_path(dirfd, &mut rr) {
+            Some(rn) => dbg(&[&rr[..rn]]),
+            None => dbg(&[b"?"]),
+        }
+        dbg(&[b"\n"]);
     }
     let r = pathop(dirfd, path, false, |fd, p| {
         syscall4(SYS_MKDIRAT, fd as usize, p as usize, mode as usize, 0)
@@ -9493,7 +9627,17 @@ pub unsafe extern "C" fn chdir(path: *const CChar) -> CInt {
         dbg(&[b"chdir guest=", &gp[..n], b"\n"]);
     }
     if passthrough(&gp[..n]) {
-        return ret_or_errno(syscall4(SYS_CHDIR, gp.as_ptr() as usize, 0, 0, 0));
+        let r = syscall4(SYS_CHDIR, gp.as_ptr() as usize, 0, 0, 0);
+        if r >= 0 {
+            // 与下面 rootfs 分支同一条理由：abs_guest() 会把「切换前的 cwd」
+            // 写进 cwd 缓存，而真正的目录切换发生在之后。这里以前直接 return，
+            // 于是 passthrough 树（/sdcard、/storage、/proc、/dev）上的 chdir
+            // 全都留下上一级的缓存 —— 实测 PLE110 2026-12-05：
+            // `mkdir -p /sdcard/…/files/tmp/z1` 的每一级都慢一拍，
+            // 最后建成了 /sdcard/…/files/z1（少了 tmp），而 rc 还是 0。
+            paths_invalidate();
+        }
+        return ret_or_errno(r);
     }
     match rc::resolve_open(rfd, &gp[..n], O_PATH | O_DIRECTORY | O_CLOEXEC, 0) {
         Ok(fd) => {
@@ -9530,6 +9674,13 @@ pub unsafe extern "C" fn chdir(path: *const CChar) -> CInt {
 pub unsafe extern "C" fn fchdir(fd: CInt) -> CInt {
     // 结构改动：缓存里的路径可能已经不对了。
     paths_invalidate();
+    if verbose_on() {
+        dbg(&[b"FCHDIR fd="]);
+        dbgn(&[], fd as i64);
+        dbg(&[b" visible="]);
+        dbgn(&[], fd_visible_path(fd) as i64);
+        dbg(&[b"\n"]);
+    }
     if !fd_visible_path(fd) {
         return set_errno(13);
     }
