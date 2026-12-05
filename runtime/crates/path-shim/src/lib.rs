@@ -19376,6 +19376,23 @@ struct IfEnt {
     have_ip: bool,
 }
 
+fn placeholder_mac(mac: &[u8; 6]) -> bool {
+    *mac == [0; 6] || *mac == [0xff; 6] || *mac == [0xac, 0xde, 0x48, 0x00, 0x11, 0x22]
+}
+
+/// Android presents every guest interface as the all-zero MAC in this app
+/// domain. Some Electron apps refuse to start without a non-placeholder MAC
+/// (VSCode's device identity throws `Unable to retrieve mac address`). Report a
+/// stable locally-administered unicast MAC for non-loopback interfaces; this is
+/// metadata only and does not change the Android host interface's actual MAC.
+fn synthetic_mac(name: &[u8], index: i32) -> [u8; 6] {
+    let mut h = 0x4c48_0001u32 ^ index as u32;
+    for b in name {
+        h = h.wrapping_mul(33).wrapping_add(*b as u32);
+    }
+    [0x02, 0x4c, 0x48, (h >> 16) as u8, (h >> 8) as u8, h as u8]
+}
+
 impl IfEnt {
     const fn empty() -> Self {
         IfEnt {
@@ -19471,6 +19488,11 @@ unsafe fn nl_interfaces(out: &mut [IfEnt; 8]) -> usize {
                 // SIOCGIFHWADDR is refused in this domain; the type is still
                 // known, and saying "ether" for the loopback is just wrong.
                 e.hwtype = ARPHRD_LOOPBACK;
+            }
+            // Android hides the host MAC from untrusted_app. Keep loopback as
+            // loopback; for every real interface expose a valid stable value.
+            if e.hwtype == ARPHRD_ETHER && placeholder_mac(&e.hwaddr) {
+                e.hwaddr = synthetic_mac(name, e.index);
             }
             if if_ioctl(sock, name, SIOCGIFNETMASK, &mut buf) {
                 // sin_addr is in network order; keep the host value so prefix

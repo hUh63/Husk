@@ -109,6 +109,10 @@ const PASSWORD_STORE_BASIC: &[u8] = b"--password-store=basic";
 const PASSWORD_STORE_PREFIX: &[u8] = b"--password-store=";
 const ENABLE_FEATURES_PREFIX: &[u8] = b"--enable-features=";
 const DISABLE_FEATURES_PREFIX: &[u8] = b"--disable-features=";
+const OZONE_PLATFORM_PREFIX: &[u8] = b"--ozone-platform=";
+const OZONE_WAYLAND: &[u8] = b"--ozone-platform=wayland";
+const USE_GL_PREFIX: &[u8] = b"--use-gl=";
+const DISABLE_GPU: &[u8] = b"--disable-gpu";
 
 /// 会被视为「调用方已经指定了 profile」的参数。命中任意一个就不再注入。
 const PROFILE_FLAGS: [&[u8]; 3] = [b"-profile", b"--profile", b"-P"];
@@ -682,7 +686,7 @@ unsafe fn chromium(argv: *const *const CChar, guest_path: &[u8]) -> ExecArgs {
     if !chromium_like(guest_path) {
         return ExecArgs::none();
     }
-    let mut extra: [&[u8]; 4] = [b""; 4];
+    let mut extra: [&[u8]; 6] = [b""; 6];
     let mut extra_len = 0usize;
     if !argv_has(argv, n, NO_SANDBOX) {
         extra[extra_len] = NO_SANDBOX;
@@ -694,6 +698,20 @@ unsafe fn chromium(argv: *const *const CChar, guest_path: &[u8]) -> ExecArgs {
     }
     if argv_find_prefix(argv, n, PASSWORD_STORE_PREFIX).is_none() {
         extra[extra_len] = PASSWORD_STORE_BASIC;
+        extra_len += 1;
+    }
+    // The only display backend on this device is Wayland. Electron's default
+    // Ozone choice tries X11/GLX first, where EGL initialization fails. Respect
+    // an explicit --ozone-platform=..., otherwise choose Wayland.
+    if argv_find_prefix(argv, n, OZONE_PLATFORM_PREFIX).is_none() {
+        extra[extra_len] = OZONE_WAYLAND;
+        extra_len += 1;
+    }
+    // This Mesa/ANGLE combination has no usable Chromium EGL config. A plain
+    // launch without --disable-gpu can exit before the workbench is interactive.
+    // Keep hardware experiments available by respecting --disable-gpu/--use-gl.
+    if !argv_has(argv, n, DISABLE_GPU) && argv_find_prefix(argv, n, USE_GL_PREFIX).is_none() {
+        extra[extra_len] = DISABLE_GPU;
         extra_len += 1;
     }
 
@@ -753,7 +771,7 @@ unsafe fn chromium(argv: *const *const CChar, guest_path: &[u8]) -> ExecArgs {
         exec_log(&[
             b"inject",
             b"chromium",
-            b"--no-sandbox,--in-process-gpu,--password-store=basic",
+            b"--no-sandbox,--in-process-gpu,--password-store=basic,--ozone-platform=wayland,--disable-gpu",
             guest_path,
         ]);
     }
