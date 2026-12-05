@@ -2551,7 +2551,11 @@ static MNT_LOOKUPS: AtomicU32 = AtomicU32::new(0);
 unsafe fn mnt_every() -> u32 {
     match MNT_EVERY.load(Ordering::Relaxed) {
         0 => {
-            let mut v = if cache_off() { 1u32 } else { 128u32 };
+            // 128 -> 32：这条节流是「5×」的主要来源（实测 every=1 只有 1.49×，
+            // every>=32 就是 4.2~4.4×），所以不能关；但别的进程做的 mount
+            // 本进程只能在「第 N 次路径解析」时看见，窗口越小越安全。
+            // 32 次在现代进程里是亚毫秒级，代价约 6%。
+            let mut v = if cache_off() { 1u32 } else { 32u32 };
             if let Some(b) = env_lookup(b"NR_MNT_EVERY") {
                 let mut acc = 0u32;
                 let mut ok = !b.is_empty();
@@ -5505,7 +5509,11 @@ unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt 
             let dirlen = if cut <= 1 { 1 } else { cut - 1 };
             let namelen = n - cut;
             if namelen < 255 {
-                if let Some(pfd) = pfd_get(&gp[..dirlen]) {
+                let fast = match pdc_get(&gp[..dirlen]) {
+                    Some(fd) => Some(fd),
+                    None => pfd_get(&gp[..dirlen]),
+                };
+                if let Some(pfd) = fast {
                     let mut nm = [0u8; 256];
                     nm[..namelen].copy_from_slice(&gp[cut..n]);
                     let r = ret_or_errno(syscall4(
@@ -5536,6 +5544,7 @@ unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt 
                             let keep = syscall4(SYS_FCNTL, pfd as usize, F_DUPFD_CLOEXEC, 0, 0);
                             if keep >= 0 {
                                 pfd_put(&gp[..dirlen], keep as CInt);
+                                pdc_set(&gp[..dirlen], keep as CInt);
                             }
                         }
                         syscall4(SYS_CLOSE, pfd as usize, 0, 0, 0);
@@ -6153,7 +6162,9 @@ unsafe fn dirfd_guest_path(dirfd: CInt, rel: &[u8], out: &mut [u8; PATH_MAX]) ->
 //     宁可多失效一次，也不让一条过期路径活过 rename；
 //   * 只在 nr_boot 之后启用（ROOT_REAL_LEN != 0）。boot 之前 shim 的写段
 //     可能还是只读的，那时写这些 static 会直接段错误。
-const FDC_MAX: usize = 8;
+// 8 -> 64：stat 热路径之外，fd_real_path（open/readdir/host_dirfd_safe）也吃这张表。
+// 桌面一次启动会同时拿着几十个目录 fd，8 个槽几乎必然互踢，等于白开。
+const FDC_MAX: usize = 64;
 const FDC_PATH_MAX: usize = 256;
 static mut FDC_FD: [CInt; FDC_MAX] = [-1; FDC_MAX];
 static mut FDC_LEN: [u16; FDC_MAX] = [0; FDC_MAX];
@@ -6243,6 +6254,38 @@ static mut PFDC_EPOCH: [u32; PFDC_MAX] = [0; PFDC_MAX];
 static mut PFDC_KEY: [[u8; PFDC_KEY_MAX]; PFDC_MAX] = [[0; PFDC_KEY_MAX]; PFDC_MAX];
 static mut PFDC_KL: [u8; PFDC_MAX] = [0; PFDC_MAX];
 static mut PFDC_NEXT: usize = 0;
+
+// 「上一次解析的那个父目录」单槽快路。
+//
+// 实测：桌面启动、node 模块解析、dpkg 查包都是**连续几十次打同一个目录**。
+// 那时 pfd_get() 要在 16 个槽里逐个比字符串，纯 CPU；先拿一个单槽 memcmp 挡掉
+// 绝大多数调用，未命中再落到 pfd_get()。纯加法：命中要求同时满足 epoch 相同、
+// 长度相同、字节相同，任何结构改动都会 bump epoch 让它立刻失效。
+static mut PDC_KEY: [u8; PFDC_KEY_MAX] = [0; PFDC_KEY_MAX];
+static mut PDC_KL: usize = 0;
+static mut PDC_FD: CInt = -1;
+static mut PDC_EPOCH: u32 = 0;
+
+unsafe fn pdc_set(key: &[u8], fd: CInt) {
+    if fd < 0 || key.is_empty() || key.len() >= PFDC_KEY_MAX {
+        return;
+    }
+    PDC_KEY[..key.len()].copy_from_slice(key);
+    PDC_KL = key.len();
+    PDC_FD = fd;
+    PDC_EPOCH = FDC_GEN;
+}
+
+unsafe fn pdc_get(key: &[u8]) -> Option<CInt> {
+    if PDC_FD < 0 || PDC_EPOCH != FDC_GEN || PDC_KL != key.len() || key.is_empty() {
+        return None;
+    }
+    if &PDC_KEY[..key.len()] == key {
+        Some(PDC_FD)
+    } else {
+        None
+    }
+}
 
 unsafe fn pfd_get(key: &[u8]) -> Option<CInt> {
     if key.is_empty() || key.len() >= PFDC_KEY_MAX {
