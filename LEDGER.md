@@ -1883,9 +1883,13 @@ overlay 槽采到 page 的黑底⇒黑板，两条都真机试过。要真折射
 | 根因 | **FACT** | `resolve_final()` 刚返回 fd=23 时 `fstat` 指向 `en-US.pak`；同一进程并发复用了 fd 号，父目录权限检查再用 `/proc/self/fd/23` 反查时拿到 `memfd:husk-virt`，误判 EACCES，Chromium 缓存空 locale 后 CHECK 崩溃 |
 | 修复方式 | **根因修复，无 Chromium 特判** | 父目录 X 权限检查改为按规范化 guest 路径逐级 `resolve_final`，不再二次反查最终 fd 号；保留 chroot symlink 边界 |
 | 权限回归 | **PASS** | `runtime-probe coverage` 的 `ACCESS_ROOT` / `ACCESS_USER` 与 rootfd 并发 close_range 回归均通过 |
+| 默认 exec-policy | **PASS** | 命令未手写 `--no-sandbox`，真机 cmdline 自动出现 `--no-sandbox --ozone-platform=wayland --disable-gpu` |
+| 真实 Wayland 窗口 | **PASS** | Chromium 150 进程存活，DevTools page target 存在，`adb screencap` 实际看到窗口 |
+| 本地页面 JS / 中文 | **PASS** | `file:///tmp/chromium-smoke.html` 的 JS 把 title 改为 `Chromium JS OK 中文` |
 
 ### 仍未结案
 
-- Chromium 只验证到 headless `about:blank`；真实 Wayland 窗口、默认 exec-policy 自动注入、renderer/zygote/network 长稳、真实网页 JS/字体/输入仍待跑。
+- 真实网络网页、登录态、多标签、renderer/network 长稳、输入法/剪贴板/文件选择器仍待验。
 - Debian Chromium 包目前只在测试容器；尚未 vendor 进 LinuxHub 初始化资产。
 - GPU 仍走 `--disable-gpu` 保底，不代表 ANGLE/硬件 GPU 已完成。
+- 修复 loader 尚未重新打进 APK 资产并跑全新初始化。

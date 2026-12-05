@@ -88,14 +88,46 @@ ACCESS_USER parent=0/0 owned=0/0
 ROOTFD_RACE stat_ok=8 stat_fail=0 access_ok=8 access_fail=0 range_ok=500 range_fail=0 first_errno=0
 ```
 
-## 5 · 边界
+## 5 · 默认 exec-policy 与真实 Wayland 窗口
 
-这证明 **Chromium 已越过 locale/EnsureLocaleEquals 启动崩溃点**，不等于 Chrome 全链路完成。
-仍待验：
+修复 loader 作为外层加载器启动 `usr/bin/env`，再由 `env` 执行 Chromium；命令本身
+**没有**传 `--no-sandbox`，且没有设置 `NR_EXEC_POLICY_OFF=1`。真机 `/proc/<pid>/cmdline`
+实际变成：
 
-- 真实 Wayland 窗口而非 `--dump-dom`；
-- 默认 exec-policy 自动注入 `--no-sandbox`（本轮隔离根因时显式传了该参数和
-  `NR_EXEC_POLICY_OFF=1`）；
-- renderer/zygote/network child 长稳；
-- ANGLE/SwiftShader/GPU 路径与真实网页 JS/字体/输入；
-- Debian Chromium 包尚未 vendor 进 LinuxHub 初始化资产。
+```text
+chromium --no-sandbox --in-process-gpu --password-store=basic   --ozone-platform=wayland --disable-gpu   --enable-features=NetworkServiceInProcess2 ...
+```
+
+说明默认 exec-policy 已在实际启动链上补 `--no-sandbox` / Wayland / GPU 保底。
+
+真实 Wayland（非 headless）窗口也通过：
+
+- `WAYLAND_DISPLAY=wayland-0`、`XDG_RUNTIME_DIR=/tmp/runtime-husk`；
+- 进程持续存活；
+- DevTools `/json/version` 返回 `Browser: Chrome/150.0.7871.100`；
+- `/json/list` 有 `page about:blank`；
+- `adb screencap` 实际看到 Chromium 窗口、地址栏和页面。
+
+进一步用本地 HTML 验证 JS/中文：
+
+```text
+TARGET page file:///tmp/chromium-smoke.html 'Chromium JS OK 中文'
+PROC_ALIVE=1
+```
+
+页面脚本把 `<title>` 从 `PENDING` 改成 `Chromium JS OK 中文`，证明页面 JS、DOM 和
+中文字体链在本机真实 Chromium 窗口里工作。截图时 Android 的“检测到 LinuxHub 获取
+无障碍权限”系统模态框覆盖在下层，但不影响 Chromium 进程、窗口和 DevTools page target；
+这不是 Chromium 渲染故障。
+
+## 6 · 边界
+
+这证明 **Chromium 已越过启动崩溃点，并可用真实 Wayland 窗口加载/执行本地网页**，
+不等于 Chrome 全链路完成。仍待验/待做：
+
+- 真实网络网页、登录态、多标签与长稳；
+- renderer/network child 的完整进程矩阵和长期资源曲线；
+- 输入法、剪贴板、文件选择器等桌面集成；
+- ANGLE/SwiftShader/GPU 路径（当前默认仍是 `--disable-gpu` 保底）；
+- Debian Chromium 包尚未 vendor 进 LinuxHub 初始化资产；
+- 尚未把修复 loader 重新打进 APK 资产并跑全新初始化。
