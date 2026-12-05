@@ -6207,6 +6207,24 @@ unsafe fn paths_invalidate() {
     FDC_GEN = FDC_GEN.wrapping_add(1);
 }
 
+/// fd 号一被关闭就立刻会被下一个 open/dup 复用。fd→路径 缓存按号索引；
+/// 父目录 fd 缓存里存的更是我们自己持有的真 fd。两者都必须在这个号换了
+/// 目标时一起清掉，否则 fstatat 会打到无关目录，或者直接 EBADF。
+unsafe fn cache_drop_fd(fd: CInt) {
+    if fd < 0 {
+        return;
+    }
+    fd_cache_drop(fd);
+    let mut i = 0;
+    while i < PFDC_MAX {
+        if PFDC_FD[i] == fd {
+            PFDC_FD[i] = -1;
+            PFDC_KL[i] = 0;
+        }
+        i += 1;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // stat 的父目录 fd 缓存。
 //
@@ -8633,6 +8651,12 @@ pub unsafe extern "C" fn syscall(
         56 => openat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as CInt) as CLong,
         48 => faccessat(a1 as CInt, a2 as *const CChar, a3 as CInt, 0) as CLong,
         439 => faccessat(a1 as CInt, a2 as *const CChar, a3 as CInt, a4 as CInt) as CLong,
+        // fd 号记账：直接发号的调用方（Go runtime、Rust nix、静态链接库）
+        // 绕开了 libc 那层重定向，缓存会被复用出去的 fd 号污染。
+        57 => close(a1 as CInt) as CLong,
+        23 => dup(a1 as CInt) as CLong,
+        24 => dup3(a1 as CInt, a2 as CInt, a3 as CInt) as CLong,
+        436 => close_range(a1 as u32, a2 as u32, a3 as CInt) as CLong,
         // 其余带路径的裸号。libc 层的对应入口已经被重定向到 shim，
         // 但任何自己发号的调用方（Rust nix、静态链接、部分 C 库）都绕开了
         // 那层重定向，只能在这里补。参数顺序按内核 ABI，不是 libc 的。
@@ -9123,7 +9147,7 @@ pub unsafe extern "C" fn close(fd: CInt) -> CInt {
     }
     if fd >= 0 {
         forget_fake_fd(fd);
-        fd_cache_drop(fd);
+        cache_drop_fd(fd);
     }
     ret_or_errno(syscall4(SYS_CLOSE, fd as usize, 0, 0, 0))
 }
@@ -9253,6 +9277,11 @@ pub unsafe extern "C" fn close_range(first: u32, last: u32, flags: CInt) -> CInt
     if flags & CLOSE_RANGE_UNSHARE != 0 {
         return set_errno(EOPNOTSUPP);
     }
+    if flags & CLOSE_RANGE_CLOEXEC == 0 {
+        // 这一段会把 first..N 全关掉，其中可能有父目录 fd 缓存持有的真 fd。
+        // 号一被复用，缓存就会指到别的目录；留着死号则 fstatat 直接 EBADF。
+        paths_invalidate();
+    }
 
     let maxfd = match max_live_fd() {
         Ok(v) => v,
@@ -9319,6 +9348,7 @@ pub unsafe extern "C" fn close_range(first: u32, last: u32, flags: CInt) -> CInt
 pub unsafe extern "C" fn dup(fd: CInt) -> CInt {
     let r = ret_or_errno(syscall4(SYS_DUP, fd as usize, 0, 0, 0));
     if r >= 0 {
+        cache_drop_fd(r);
         drm_inherit_fake(fd, r);
         adreno_inherit(fd, r);
     }
@@ -9334,7 +9364,7 @@ pub unsafe extern "C" fn dup2(fd: CInt, newfd: CInt) -> CInt {
     }
     let r = ret_or_errno(syscall4(SYS_DUP3, fd as usize, newfd as usize, 0, 0));
     if r >= 0 {
-        fd_cache_drop(r);
+        cache_drop_fd(r);
         drm_inherit_fake(fd, r);
         adreno_inherit(fd, r);
         v4l2_forget_target(r);
@@ -9352,7 +9382,7 @@ pub unsafe extern "C" fn dup3(fd: CInt, newfd: CInt, flags: CInt) -> CInt {
         0,
     ));
     if r >= 0 {
-        fd_cache_drop(r);
+        cache_drop_fd(r);
         drm_inherit_fake(fd, r);
         adreno_inherit(fd, r);
         v4l2_forget_target(r);
@@ -15396,6 +15426,7 @@ pub unsafe extern "C" fn fcntl(fd: CInt, cmd: CInt, arg: usize) -> CInt {
     const F_DUPFD: CInt = 0;
     const F_DUPFD_CLOEXEC: CInt = 1030;
     if r >= 0 && (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+        cache_drop_fd(r as CInt);
         drm_inherit_fake(fd, r as CInt);
         adreno_inherit(fd, r as CInt);
     }
