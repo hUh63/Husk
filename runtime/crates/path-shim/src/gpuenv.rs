@@ -243,10 +243,55 @@ unsafe fn add_software_defaults() {
     push_hide(b"PANVK_DXVK_COMPAT");
 }
 
+/// 沙箱统一声明：Husk 没有内核 namespace（`unshare --user` → EINVAL(22)，
+/// `--pid/--net` → EPERM(1)），所以任何"真沙箱"在我们这里都起不来。
+///
+/// 策略只能有一条，而且必须是**全局**的：在加载器这一层对所有程序统一声明
+/// "不要沙箱"。以前这条策略散在每个程序的启动壳里（`doro-firefox`、
+/// `firefox-bin` 的 sh 壳），壳能被绕过——实例：Firefox 自己点"设为默认浏览器"
+/// 时用 `g_app_info_create_from_commandline()` 生成 `userapp-Firefox-XXXX.desktop`，
+/// Exec 直指二进制；内容进程于是拿不到这些变量，被 seccomp 打死（SIGSYS），
+/// 窗口开了但每个标签页都是死的。
+///
+/// 为什么是 force（`!`）而不是 fill：这些是安全关键项。上游 Linux 上
+/// `MOZ_DISABLE_*_SANDBOX` 有意义（能开就开），在我们这里它没有意义——
+/// 开了就是死。程序自己"设回 0"也必须被压住。
+///
+/// 为什么做在加载器里：加载器是**唯一必然经过**的那一层（execve/execvp/
+/// execvpe/posix_spawn/system 全部折到它），放在这里就不存在入口能跳过。
+///
+/// 关掉：`NR_SANDBOX_DEFAULT_OFF` 取真值（bisect 用，语义同 `NR_GPU_DEFAULT_OFF`）。
+unsafe fn add_sandbox_defaults() {
+    if let Some(v) = crate::env_lookup(b"NR_SANDBOX_DEFAULT_OFF") {
+        if truthy(v) {
+            return;
+        }
+    }
+    push_force(b"MOZ_DISABLE_CONTENT_SANDBOX", b"1");
+    push_force(b"MOZ_DISABLE_GMP_SANDBOX", b"1");
+    push_force(b"MOZ_DISABLE_RDD_SANDBOX", b"1");
+    push_force(b"MOZ_DISABLE_GPU_SANDBOX", b"1");
+    // 显示后端只有一个（Wayland）。这条用 fill：调用方显式要 X11 时让位。
+    push_fill(b"MOZ_ENABLE_WAYLAND", b"1");
+}
+
+/// glibc 在 `_dl_init` 之前会探测 rseq，Android 的 untrusted_app 策略把它当
+/// 违规系统调用（SIGSYS）。所以这条必须压住：程序把环境清空（`env -i`）之后，
+/// 子进程里的 glibc 也必须走"rseq 不可用"那条官方分支。
+///
+/// 加载器自己的运行参数（NR_ROOTFS / NR_LD / …）不在这里注入，而是在 exec 时
+/// 直接从本进程 environ 里补进子进程 envp —— 见 `ExecEnv::prepare`。理由：
+/// 启动早期（glibc 还没设 `environ`）拿不到可靠的值，而 exec 那一刻一定有。
+unsafe fn add_loader_self_env() {
+    push_force(b"GLIBC_TUNABLES", b"glibc.pthread.rseq=0");
+}
+
 unsafe fn add_builtin_defaults() {
     if crate::plan::gpu_family() == crate::plan::GPU_MALI && !has_slot(BUILTIN_PANVK_COMPAT_NAME) {
         push_fill(BUILTIN_PANVK_COMPAT_NAME, BUILTIN_PANVK_COMPAT_VALUE);
     }
+    add_sandbox_defaults();
+    add_loader_self_env();
 }
 
 unsafe fn load() {
@@ -255,17 +300,21 @@ unsafe fn load() {
     if let Some(v) = crate::env_lookup(b"HUSK_GPU") {
         if v == b"llvmpipe" {
             add_software_defaults();
+            // 软件渲染不是"跳过策略"的理由：沙箱照样起不来。
+            add_builtin_defaults();
             return;
         }
     }
     if crate::env_lookup(b"NR_FORCE_SOFTWARE_GPU").is_some() {
         add_software_defaults();
+        add_builtin_defaults();
         return;
     }
     // 值要按布尔看：只要变量存在就关，会让 `NR_GPU_DEFAULT_OFF=0` 也关掉注入
     // （实证过：0/false 写进去，登录 shell 里 `gl-probe` 报 llvmpipe）。
     if let Some(v) = crate::env_lookup(b"NR_GPU_DEFAULT_OFF") {
         if truthy(v) {
+            add_builtin_defaults();
             return;
         }
     }

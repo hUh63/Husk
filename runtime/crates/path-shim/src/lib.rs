@@ -7,6 +7,7 @@
 #![no_std]
 
 mod boot;
+mod execpolicy;
 mod gpuenv;
 mod plan;
 // The loader's own `ld.so.cache` read, redirected at the guest's copy; see the
@@ -10485,6 +10486,99 @@ pub unsafe extern "C" fn pathconf(path: *const CChar, name: CInt) -> CLong {
 /// `setenv(..., 0)` and never call our getenv hook. Materialize the same fill /
 /// force / hide rules into the envp passed to the child. User-supplied values
 /// still win for fill rules; force and hide keep the documented precedence.
+/// 加载器自己的运行参数。它们不是给程序的，是**给我们自己在子进程里**用的：
+/// 子进程里少了它们，加载器无从把 guest 路径折成真路径。
+///
+/// 为什么必须在 exec 时补（而不是靠继承）：
+///   * 程序清空环境是合法用法（`env -i prog`，cron / sudo / systemd 也这么干）。
+///     实测 `env -i /bin/sh -c 'echo alive'` → `Bad system call`，rc=159（128+31 SIGSYS）。
+///   * 二分结果：只要 `NR_ROOTFS` + `NR_LD` 在，子进程就正常；缺 `NR_LD` 时子进程
+///     会绕过加载器直接跑真 ELF，裸 syscall 撞上 Android seccomp 就被打死。
+///   * `NR_LIBRARY_PATH` 实测 2274 字节，超过 `gpuenv` 的定长槽上限，所以这里按
+///     动态长度追加，不走槽表。
+///
+/// 取值来源是**本进程**的 `environ`（`env -i` 清的是子进程的 envp，清不掉父进程
+/// 的 environ），所以在"程序清空环境"的场景里这层恰好成立。
+const PROPAGATE: [&[u8]; 6] = [
+    b"NR_ROOTFS",
+    b"NR_LD",
+    b"NR_LIBRARY_PATH",
+    b"NR_SIGSYS",
+    b"NR_SIGSYS_LOG",
+    b"NR_PERF_CACHE",
+];
+
+/// 本进程**初始**环境的一份快照，来自内核的 `/proc/self/environ`。
+///
+/// 为什么不只用 `environ` / `boot::envp()`：实测两者在 exec 钩子里都拿不到值
+/// （`env -u NR_ROOTFS /bin/sh -c 'echo $NR_ROOTFS'` 打出来是空的，而同一个
+/// 进程里 `getenv` 是有值的）。内核这份一定在，而且不受 `unsetenv` 影响 ——
+/// 正好是我们要的语义：子进程要的是"加载器被启动时的那套运行参数"。
+const SELF_ENV_MAX: usize = 16384;
+static mut SELF_ENV_BUF: [u8; SELF_ENV_MAX] = [0; SELF_ENV_MAX];
+static mut SELF_ENV_N: usize = 0;
+static SELF_ENV_STATE: AtomicU8 = AtomicU8::new(0);
+
+unsafe fn self_env_load() -> usize {
+    if SELF_ENV_STATE.load(Ordering::Acquire) == 2 {
+        return SELF_ENV_N;
+    }
+    if SELF_ENV_STATE.swap(1, Ordering::AcqRel) != 0 {
+        return SELF_ENV_N;
+    }
+    const PROC_ENVIRON: &[u8] = b"/proc/self/environ\0";
+    let fd = syscall4(
+        SYS_OPENAT,
+        AT_FDCWD as usize,
+        PROC_ENVIRON.as_ptr() as usize,
+        0,
+        0,
+    );
+    if fd >= 0 {
+        let mut total = 0usize;
+        while total < SELF_ENV_MAX {
+            let n = syscall4(
+                SYS_READ,
+                fd as usize,
+                core::ptr::addr_of_mut!(SELF_ENV_BUF) as usize + total,
+                SELF_ENV_MAX - total,
+                0,
+            );
+            if n <= 0 {
+                break;
+            }
+            total += n as usize;
+        }
+        syscall4(SYS_CLOSE, fd as usize, 0, 0, 0);
+        SELF_ENV_N = total;
+    }
+    SELF_ENV_STATE.store(2, Ordering::Release);
+    SELF_ENV_N
+}
+
+/// 在 `NAME=VALUE\0` 的扁平串里找变量。返回的切片指向静态快照，进程内一直有效。
+unsafe fn self_env_value(name: &[u8]) -> Option<&'static [u8]> {
+    let n = self_env_load();
+    if n == 0 {
+        return None;
+    }
+    let buf: &'static [u8] =
+        core::slice::from_raw_parts(core::ptr::addr_of!(SELF_ENV_BUF) as *const u8, n);
+    let mut i = 0usize;
+    while i < buf.len() {
+        let start = i;
+        while i < buf.len() && buf[i] != 0 {
+            i += 1;
+        }
+        let rec = &buf[start..i];
+        i += 1;
+        if rec.len() > name.len() && &rec[..name.len()] == name && rec[name.len()] == b'=' {
+            return Some(&rec[name.len() + 1..]);
+        }
+    }
+    None
+}
+
 struct ExecEnv {
     ptrs: *mut *const CChar,
     strings: *mut u8,
@@ -10501,19 +10595,57 @@ impl ExecEnv {
             ptrs: core::ptr::null_mut(),
             strings: core::ptr::null_mut(),
         };
-        if source.is_null() {
-            return no_augment;
-        }
-
+        // 空的 envp **不是**"什么都不该做"的理由，恰恰相反：`env -i prog` 会传一份
+        // 空表进来（实测 coreutils 甚至可能传 NULL），这时子进程唯一能拿到的环境
+        // 就是我们建的那一份。以前这里直接 return no_augment，结果 `env -i` 的子进程
+        // 裸跑、撞 Android seccomp、`Bad system call`(rc=159)。
+        let has_source = !source.is_null();
         let mut source_n = 0usize;
-        while source_n < 4096 && !(*source.add(source_n)).is_null() {
-            source_n += 1;
-        }
-        if source_n >= 4096 {
-            return no_augment;
+        if has_source {
+            while source_n < 4096 && !(*source.add(source_n)).is_null() {
+                source_n += 1;
+            }
+            if source_n >= 4096 {
+                return no_augment;
+            }
         }
         let slot_n = gpuenv::count();
-        if slot_n == 0 {
+        // 父进程（也就是要 exec 的那个进程）自己的环境：清环境清不掉它。
+        //
+        // 三个来源按可靠度排：`environ`（glibc 起来之后才有）→ `boot::envp()`
+        // （加载器被启动时内核给的那份，任何时候都有效）→ 这次调用传进来的 envp。
+        // **不能直接用传进来的 envp**：`env -i` 时它是空的，那样就一条都补不出来
+        // （第一版就是这么错的，实测 `env -i` 仍然 SIGSYS）。
+        let mut self_env: *const *const CChar = environ as *const *const CChar;
+        if self_env.is_null() {
+            let b = boot::envp() as usize;
+            if b != 0 {
+                self_env = b as *const *const CChar;
+            }
+        }
+        if self_env.is_null() {
+            self_env = envp;
+        }
+        let mut prop: [Option<&'static [u8]>; PROPAGATE.len()] = [None; PROPAGATE.len()];
+        let mut prop_all_none = true;
+        if !self_env.is_null() {
+            let mut k = 0usize;
+            while k < PROPAGATE.len() {
+                let name = PROPAGATE[k];
+                // 已经在子进程环境里，或槽表里已有同名规则，就不重复追加。
+                if !(has_source && env_has_name(source, name)) && gpu_env_rule(name).is_none() {
+                    let found = self_env_value(name)
+                        .or_else(|| env_lookup_list(self_env, name))
+                        .or_else(|| env_lookup(name));
+                    if let Some(v) = found {
+                        prop[k] = Some(v);
+                        prop_all_none = false;
+                    }
+                }
+                k += 1;
+            }
+        }
+        if slot_n == 0 && prop_all_none {
             return no_augment;
         }
 
@@ -10538,7 +10670,7 @@ impl ExecEnv {
             };
             let append = match mode {
                 gpuenv::FORCE => true,
-                gpuenv::FILL => !env_has_name(source, name),
+                gpuenv::FILL => !(has_source && env_has_name(source, name)),
                 gpuenv::HIDE => false,
                 _ => false,
             };
@@ -10555,7 +10687,22 @@ impl ExecEnv {
             i += 1;
         }
 
-        let out_n = kept_n + append_n;
+        let mut prop_n = 0usize;
+        i = 0;
+        while i < PROPAGATE.len() {
+            if let Some(v) = prop[i] {
+                prop_n += 1;
+                match strings_len
+                    .checked_add(PROPAGATE[i].len() + 1 + v.len() + 1)
+                {
+                    Some(t) => strings_len = t,
+                    None => return no_augment,
+                }
+            }
+            i += 1;
+        }
+
+        let out_n = kept_n + append_n + prop_n;
         let Some(ptr_bytes) = out_n.checked_add(1).and_then(|n| n.checked_mul(8)) else {
             return no_augment;
         };
@@ -10609,6 +10756,23 @@ impl ExecEnv {
                 str_i += 1;
                 core::ptr::copy_nonoverlapping(value.as_ptr(), strings.add(str_i), value.len());
                 str_i += value.len();
+                *strings.add(str_i) = 0;
+                str_i += 1;
+                *ptrs.add(out_i) = p as *const CChar;
+                out_i += 1;
+            }
+            i += 1;
+        }
+        i = 0;
+        while i < PROPAGATE.len() {
+            if let Some(v) = prop[i] {
+                let p = strings.add(str_i);
+                core::ptr::copy_nonoverlapping(PROPAGATE[i].as_ptr(), p, PROPAGATE[i].len());
+                str_i += PROPAGATE[i].len();
+                *strings.add(str_i) = b'=';
+                str_i += 1;
+                core::ptr::copy_nonoverlapping(v.as_ptr(), strings.add(str_i), v.len());
+                str_i += v.len();
                 *strings.add(str_i) = 0;
                 str_i += 1;
                 *ptrs.add(out_i) = p as *const CChar;
@@ -10765,6 +10929,11 @@ pub unsafe extern "C" fn execve(
     if n < PATH_MAX {
         exe_publish(&gp[..n]);
     }
+    // 命令行策略：一次 exec 该补的参数只在这里补。壳能被绕过（程序自己生成的
+    // desktop 条目直指二进制），execve 不能——所有入口最后都折到这一个符号。
+    // 幂等：调用方自己给的参数永远优先。
+    let augmented_argv = execpolicy::ensure_args(&gp[..n], argv);
+    let argv = augmented_argv.as_ptr(argv);
     // The path exactly as this call named it (guest-absolute, NUL terminated).
     // A script's interpreter has to receive *this* string and not the resolved
     // target, because that is what the kernel hands over - and it is what makes
