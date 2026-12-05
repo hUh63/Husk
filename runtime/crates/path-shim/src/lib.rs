@@ -11311,7 +11311,13 @@ pub unsafe extern "C" fn execve(
     // <nativeLibraryDir>/libld.so). Inside a real app process the app-private
     // directory is not executable, so the interpreter has to be exec'd from
     // somewhere the kernel allows - the APK's native library dir.
-    let ld_path: &[u8] = match env_lookup(b"NR_LD") {
+    // 必须先看这次要交给子进程的 envp，而不是本进程的 environ。
+    // `env -i` 会 clearenv() 清掉自己的 environ（GNU coreutils 就是这么实现的），
+    // 于是 env_lookup(NR_LD) 落空 → 退回 rootfs 里真 glibc 的 ld.so → 那个进程
+    // 没有 SIGSYS 处理，被 Android seccomp 直接打死（实测 PLE110 2026-12-05：
+    // `env -i /bin/sh` rc=159 "Bad system call"，且 sigsys 日志里连 init 行都没有）。
+    // ExecEnv::prepare 的 PROPAGATE 读的是 /proc/self/environ 快照，clearenv() 不影响它。
+    let ld_path: &[u8] = match env_lookup_list(envp, b"NR_LD").or_else(|| env_lookup(b"NR_LD")) {
         Some(p) if !p.is_empty() => p,
         _ => {
             if root.len() + suf.len() + 1 >= PATH_MAX {
