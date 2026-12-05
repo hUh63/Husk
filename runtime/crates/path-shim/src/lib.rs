@@ -817,19 +817,39 @@ unsafe fn record(line: &[u8]) {
         }
     }
     if !logged {
-        // Absolute fallback: the launcher's own private dir. A trap record that
-        // depends on env lookup is a record that can be lost.
-        const P: &[u8] = b"/data/user/0/com.linuxhub.myth.husk/files/sigsys.log\0";
-        let fd = syscall4(
-            SYS_OPENAT,
-            AT_FDCWD as usize,
-            P.as_ptr() as usize,
-            (1 | 0o100 | 0o2000) as usize,
-            0o644,
-        );
-        if fd >= 0 {
-            write_all(fd as CInt, line);
-            syscall4(SYS_CLOSE, fd as usize, 0, 0, 0);
+        // 兜底：<rootfs>/tmp/nr-sigsys.log。
+        // 以前这里写死的是旧包名 /data/user/0/com.linuxhub.myth.husk/files/…，
+        // 在正式包里永远打不开，于是崩溃记录（segv|fa=|pc=|ld=…）整条丢失，
+        // 只剩一个没有故障地址的 maps 文件（实测 PLE110 2026-12-05）。
+        let root = guest_root();
+        let suf = b"/tmp/nr-sigsys.log";
+        let mut p = [0u8; PATH_MAX];
+        let mut have = false;
+        if !root.is_empty() && root.len() + suf.len() < PATH_MAX {
+            p[..root.len()].copy_from_slice(root);
+            p[root.len()..root.len() + suf.len()].copy_from_slice(suf);
+            p[root.len() + suf.len()] = 0;
+            have = true;
+        }
+        if !have {
+            const P: &[u8] = b"/data/user/0/com.linuxhub.myth.husk/files/sigsys.log\0";
+            if P.len() < PATH_MAX {
+                p[..P.len()].copy_from_slice(P);
+                have = true;
+            }
+        }
+        if have {
+            let fd = syscall4(
+                SYS_OPENAT,
+                AT_FDCWD as usize,
+                p.as_ptr() as usize,
+                (1 | 0o100 | 0o2000) as usize,
+                0o644,
+            );
+            if fd >= 0 {
+                write_all(fd as CInt, line);
+                syscall4(SYS_CLOSE, fd as usize, 0, 0, 0);
+            }
         }
     }
 }
@@ -1198,7 +1218,7 @@ extern "C" fn on_segv(sig: CInt, info: *const u8, uc: *mut u8) {
         putnum(buf, &mut k, crate::boot::libc_base() as i64);
         put(buf, &mut k, b"\n");
         record(&buf[..k]);
-        crash_dump_maps();
+        crash_dump_maps(pc);
         // Real crash semantics: restore SIG_DFL and let the fault happen again,
         // so a core dump / the platform's own reporting still happens.
         let dfl = KSigaction {
@@ -1223,7 +1243,7 @@ extern "C" fn on_segv(sig: CInt, info: *const u8, uc: *mut u8) {
 /// Copy /proc/self/maps next to the crash record: a pc inside a 25 MB library is
 /// just a number without the map, and the process is about to be gone. Bounded,
 /// syscall-only, static buffers - it also has to work when the stack is gone.
-unsafe fn crash_dump_maps() {
+unsafe fn crash_dump_maps(pc: u64) {
     const SYS_READ: usize = 63;
     let mut p = [0u8; 32];
     let mut pn = 0usize;
@@ -1237,10 +1257,89 @@ unsafe fn crash_dump_maps() {
         return;
     }
     let mb: &mut [u8] = &mut *core::ptr::addr_of_mut!(CRASH_MAPS);
-    let got = syscall4(SYS_READ, fd as usize, mb.as_mut_ptr() as usize, mb.len(), 0);
+    // /proc/self/maps 一次 read 只回一页（实测 3995 字节），原来只读一次，
+    // 于是崩溃现场只剩最前面那几行库 —— 根本看不出 pc 落在哪个模块。
+    // 循环读到 EOF（或缓冲满）为止。
+    let mut got = 0i64;
+    loop {
+        if got as usize >= mb.len() {
+            break;
+        }
+        let r = syscall4(
+            SYS_READ,
+            fd as usize,
+            mb.as_mut_ptr().add(got as usize) as usize,
+            mb.len() - got as usize,
+            0,
+        ) as i64;
+        if r <= 0 {
+            break;
+        }
+        got += r;
+    }
     syscall4(SYS_CLOSE, fd as usize, 0, 0, 0);
-    if (got as i64) <= 0 {
+    if got <= 0 {
         return;
+    }
+    // 直接把「pc 落在哪一行 maps」写进日志。maps 文件本身可能被截断，
+    // 而这一行才是判断崩在 shim、ld.so 还是 libxul 的唯一依据。
+    {
+        let text = core::slice::from_raw_parts(mb.as_ptr(), got as usize);
+        let mut ls = 0usize;
+        while ls < text.len() {
+            let mut le = ls;
+            while le < text.len() && text[le] != b'\n' {
+                le += 1;
+            }
+            let line = &text[ls..le];
+            // "start-end perms ..."
+            let mut i = 0usize;
+            let mut a = 0u64;
+            let mut ok = false;
+            while i < line.len() {
+                let c = line[i];
+                let d = match c {
+                    b'0'..=b'9' => (c - b'0') as u64,
+                    b'a'..=b'f' => (c - b'a' + 10) as u64,
+                    _ => 0xff,
+                };
+                if d == 0xff {
+                    break;
+                }
+                a = (a << 4) | d;
+                i += 1;
+                ok = true;
+            }
+            if ok && i < line.len() && line[i] == b'-' {
+                i += 1;
+                let mut b = 0u64;
+                let mut ok2 = false;
+                while i < line.len() {
+                    let c = line[i];
+                    let d = match c {
+                        b'0'..=b'9' => (c - b'0') as u64,
+                        b'a'..=b'f' => (c - b'a' + 10) as u64,
+                        _ => 0xff,
+                    };
+                    if d == 0xff {
+                        break;
+                    }
+                    b = (b << 4) | d;
+                    i += 1;
+                    ok2 = true;
+                }
+                if ok2 && a <= pc && pc < b {
+                    let mut rb = [0u8; 320];
+                    let mut rk = 0usize;
+                    put(&mut rb, &mut rk, b"pcmap|");
+                    put(&mut rb, &mut rk, line);
+                    put(&mut rb, &mut rk, b"\n");
+                    record(&rb[..rk]);
+                    break;
+                }
+            }
+            ls = le + 1;
+        }
     }
     let root = guest_root();
     let mut out = [0u8; 256];

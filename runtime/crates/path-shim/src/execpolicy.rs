@@ -207,12 +207,50 @@ unsafe fn append(argv: *const *const CChar, n: usize, extra: &[&[u8]]) -> ExecAr
     ExecArgs { ptrs, strings }
 }
 
+/// 这个 argv 描述的是一次「子进程」启动，而不是浏览器主进程。
+///
+/// Gecko 的渲染/GPU/RDD 进程都是同一个 `firefox-bin` 用 `-contentproc` 之类的
+/// 参数再 exec 出来的。它们的 argv 里**没有** `-profile`（profile 由父进程通过
+/// 管道/环境传下去），于是一条只认「有没有 profile 参数」的规则会给每个子进程
+/// 都补上 `-profile <默认目录>` —— 子进程于是把自己当成一个新的浏览器实例去
+/// 初始化 profile，直接 SIGSEGV。
+///
+/// 实测 PLE110 2026-12-05：`firefox --headless --screenshot` 每次都报
+/// `process <pid> exited with status 139`、`Failed to launch tab subprocess`，
+/// 换绝对独立的 profile 也一样；`NR_EXEC_POLICY_OFF=1` 立刻恢复正常出图。
+/// 二分：统一接口之前的 loader（79989acd 之前）全部正常，之后全部 139。
+unsafe fn argv_is_child(argv: *const *const CChar, n: usize) -> bool {
+    let mut i = 0usize;
+    while i < n {
+        let a = cstr(*argv.add(i));
+        if a == b"-contentproc" || a == b"-childID" || a == b"--childID" {
+            return true;
+        }
+        // Chromium/Electron 风格：--type=renderer / --type=gpu-process / ...
+        if a.len() > 7 && &a[..7] == b"--type=" {
+            return true;
+        }
+        // Gecko 也认这种带类型前缀的形式。
+        if a.len() > 11 && &a[..11] == b"--contentpr" {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Firefox：统一 profile。缺了它，不同入口各建一份 profile，第二个入口会去抢
 /// 同一份配置上的锁，得到一个「已在运行但没有响应」的死窗口。
+///
+/// **只对浏览器主进程补**：子进程由父进程指定 profile，补了反而会让它们
+/// 各自初始化一份配置并崩溃（见 [`argv_is_child`]）。
 unsafe fn firefox(argv: *const *const CChar) -> ExecArgs {
     let Some(n) = argv_len(argv) else {
         return ExecArgs::none();
     };
+    if argv_is_child(argv, n) {
+        return ExecArgs::none();
+    }
     for f in PROFILE_FLAGS.iter() {
         if argv_has(argv, n, f) {
             return ExecArgs::none();
