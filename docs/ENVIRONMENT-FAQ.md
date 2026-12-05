@@ -61,8 +61,15 @@ LibreOffice 的 `soffice` 启动脚本靠 `while [ -h "$sd_res" ]` 自定位。�
 `lstat`/`fstatat(AT_SYMLINK_NOFOLLOW)` 对 `/usr/bin/soffice` 会**跟随软链**，
 于是循环一次都不执行，`sd_prog` 算成 `/usr/bin`，去找根本不存在的 `/usr/bin/oosplash`。
 
-> 现状：**未修**（代码层面还没闭环，每条分支都传了 NOFOLLOW，实测仍然跟随）。
-> 绕行：桌面项用绝对路径 `Exec=/usr/lib/libreoffice/program/soffice --writer %U`。
+> 现状：**已修（2026-12-05 `b836369`）**。根因不是「分支没传 NOFOLLOW」——每条
+> 分支都传了。真正的原因是 `stat_like_inner` 的**父目录缓存快路**（同日 12:10
+> 引入）用 `resolve_parent_follow` 解析「文本上的父目录」，把最后一段软链一起
+> 跟随：拿到的 `st_mode` 是链接目标（`S_IFREG 6656`），而且它把 `/usr/bin` 这个
+> 缓存键写成了**链接目标**的 fd，缓存从此永久是歪的。
+> 现在只有 `AT_SYMLINK_NOFOLLOW` 才走快路，miss 分支改用不跟随的
+> `resolve_parent`；`stat`（要跟随）退回逐段手工解析，顺带堵住「绝对目标软链被
+> 内核按宿主根解析」这条逃逸。
+> 真机（PLE110）：dash `[ -h ]`、perl `-l` 由 NOLINK → LINK，`[ -f ]`/`[ -d ]` 无回归。
 
 ### `Failed to open display`
 
