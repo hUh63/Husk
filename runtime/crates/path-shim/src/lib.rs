@@ -6135,66 +6135,62 @@ unsafe fn fake_access_mode(mode: CInt, st: *const u8) -> Result<(), CInt> {
 }
 
 /// Check search permission on every directory from the guest root to the final
-/// object's parent. The final descriptor is already pinned, so resolving its
-/// host path cannot redirect the walk outside the guest root. Each parent is
-/// opened with O_NOFOLLOW and fstat'ed: the guest identity decides whether the
-/// directory's X bit grants search permission, not the real Android app uid.
-unsafe fn fake_access_parents(rootfd: CInt, final_fd: CInt) -> Result<(), CInt> {
-    let mut root = [0u8; PATH_MAX];
-    let root_len = fd_real_path(rootfd, &mut root).ok_or(13)?;
-    let mut real = [0u8; PATH_MAX];
-    let real_len = fd_real_path(final_fd, &mut real).ok_or(13)?;
-    if real_len < root_len
-        || &real[..root_len] != &root[..root_len]
-        || (real_len != root_len && real[root_len] != b'/')
-    {
-        return Err(13);
+/// object's parent. Each component is resolved again under rootfd, preserving
+/// chroot symlink semantics; the guest identity decides whether the directory's
+/// X bit grants search permission, not the real Android app uid.
+unsafe fn fake_access_parents(rootfd: CInt, guest_path: &[u8]) -> Result<(), CInt> {
+    // Do not reconstruct the parent chain through `/proc/self/fd/<N>` again.
+    // The descriptor returned by resolve_final is valid, but another thread can
+    // close and reuse that descriptor number while we are walking parents. That
+    // race was observed with Chromium: fd 23 still named en-US.pak at fstat,
+    // then its readlink returned an unrelated memfd and access() failed EACCES.
+    //
+    // Walk the already-normalized guest path instead and resolve each parent
+    // component under rootfd. This preserves chroot symlink semantics while
+    // checking X permission on every real parent directory.
+    let mut end = guest_path.len();
+    while end > 1 && guest_path[end - 1] == b'/' {
+        end -= 1;
     }
-
-    let parent_end = real[..real_len]
+    let parent_end = guest_path[..end]
         .iter()
         .rposition(|c| *c == b'/')
-        .unwrap_or(root_len);
+        .unwrap_or(0);
+
     let mut prefix = [0u8; PATH_MAX];
-    prefix[..root_len].copy_from_slice(&root[..root_len]);
-    let mut n = root_len;
-    let mut at = root_len;
+    prefix[0] = b'/';
+    let mut n = 1usize;
+    let mut at = 1usize;
     while at < parent_end {
-        while at < parent_end && real[at] == b'/' {
+        while at < parent_end && guest_path[at] == b'/' {
             at += 1;
         }
         if at >= parent_end {
             break;
         }
         let start = at;
-        while at < parent_end && real[at] != b'/' {
+        while at < parent_end && guest_path[at] != b'/' {
             at += 1;
         }
-        let component = &real[start..at];
+        let component = &guest_path[start..at];
         if n + 1 + component.len() >= PATH_MAX {
-            return Err(36);
+            return Err(36); // ENAMETOOLONG
         }
-        prefix[n] = b'/';
-        n += 1;
+        if n > 1 {
+            prefix[n] = b'/';
+            n += 1;
+        }
         prefix[n..n + component.len()].copy_from_slice(component);
         n += component.len();
-        prefix[n] = 0;
 
-        let fd = rc::openat(
-            AT_FDCWD,
-            &prefix[..n],
-            O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
-            0,
-        )?;
+        let fd = rc::resolve_final(rootfd, &prefix[..n], true)?;
         let mut st = [0u8; 128];
         let r = syscall4(SYS_FSTAT, fd as usize, st.as_mut_ptr() as usize, 0, 0);
         rc::close(fd);
         if r < 0 {
             return Err(*__errno_location());
         }
-        // `prefix` is the real host path; ownership records are keyed by the
-        // guest-visible path. Strip the canonical root prefix before patching.
-        own_patch_stat_path(st.as_mut_ptr(), &real[root_len..n]);
+        own_patch_stat_path(st.as_mut_ptr(), &prefix[..n]);
         if rd4u(st.as_ptr().add(16)) & S_IFMT != S_IFDIR {
             return Err(20); // ENOTDIR
         }
@@ -6220,7 +6216,8 @@ unsafe fn fake_access_path(rootfd: CInt, path: &[u8], mode: CInt, flags: CInt) -
         return Err(e);
     }
     own_patch_stat_path(st.as_mut_ptr(), path);
-    let result = fake_access_parents(rootfd, fd).and_then(|()| fake_access_mode(mode, st.as_ptr()));
+    let result =
+        fake_access_parents(rootfd, path).and_then(|()| fake_access_mode(mode, st.as_ptr()));
     rc::close(fd);
     result
 }
