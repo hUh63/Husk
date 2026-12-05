@@ -1845,24 +1845,27 @@ overlay 槽采到 page 的黑底⇒黑板，两条都真机试过。要真折射
 ## §46 2026-12-06 · Electron 共用兼容层：fork/forkpty、VSCode 终端、Claude Desktop
 
 > 细节与原始输出：`docs/design/evidence/395-electron-fork-forkpty-20261206.md`。
-> Husk `b34ef45`、`9f4e33b`；LinuxHub `bcb003a6`、`d7171f54`。均为本地提交，未 push。
+> Husk `b34ef45`、`9f4e33b`、`9fe2025`；LinuxHub `bcb003a6`、`d7171f54`、`d4e268fe`。均为本地提交，未 push。
 
 ### 已结案（真机 FACT）
 
 | 项 | 结论 | 依据 |
 |---|---|---|
 | Electron 子进程 SIGSEGV | **FIXED** | V8 的 513 个 `MADV_DONTFORK` VMA 在一次 fork 窗口内临时 DOFORK；普通 fork 与 `forkpty` 共用同一事务。普通 fork 对照：修复 `EXIT 0`，`NR_FORK_DOFORK=0` 回 `SIGSEGV` |
-| VSCode 集成终端 | **PASS** | `pty.node` 的 `forkpty@GLIBC_2.17` 走新包装；终端 `dash` pid 31346、父进程 ptyHost 30999，命令真实写出 `INTEGRATED_TERMINAL_OK`，SIGSEGV/code 11 = 0 |
-| VSCode 编辑保存 | **PASS** | 测试扩展在 `hello.txt` 编辑器内插入文本并 `doc.save()`，磁盘读回 `LINUXHUB_EDIT_OK` |
+| VSCode 集成终端 | **PASS** | `pty.node` 的 `forkpty@GLIBC_2.17` 走新包装；默认自动注入参数下 `processId=5683`，命令真实写出 `INTEGRATED_TERMINAL_OK`，SIGSEGV/code 11 = 0 |
+| VSCode 编辑保存 | **PASS** | 默认自动注入参数下 `applied=true saved=true`，磁盘读回 `DEFAULT_EDIT_OK` |
 | Claude Desktop 启动 | **PASS** | `18.35363.2`；主/子进程存活，`main.log` boot done、加载 `https://claude.ai`，真实窗口显示 `Get started` 登录入口 |
 | Crashpad 误注入 | **FIXED** | `chrome_crashpad_handler` 不再被当浏览器；`unrecognized option '--no-sandbox'` 计数 0 |
 | Electron Node 豁免范围 | **FIXED** | 只豁免真正 Chromium ELF；`cat/git/bwrap` 假 skip 计数 0 |
-| 当前 APK | **装到真机** | sha256 `931b0997969aabe5c252cf31bac5f8786738c1dbb18f8e5dd2d46772f57e414f`；loader `83d700a2f1…` |
+| 默认 Electron 启动 | **FIXED** | 未显式传参时自动补 `--ozone-platform=wayland`、`--disable-gpu`；显式 `--use-gl=` / `--ozone-platform=` 优先 |
+| 设备身份 MAC | **FIXED** | Android 全零占位 MAC 使 VSCode 报 `Unable to retrieve mac address`；非 loopback 网卡现在返回稳定 `02:4c:48:xx:xx:xx`，修复后报错计数 0 |
+| Workspace Trust 假阴性 | **RESOLVED** | 默认链路 `processId timeout` 的真因是 VSCode 首次目录信任模态框，不是 ptyHost/forkpty；确认前无 `/dev/ptmx`，官方开关跳过自动化交互后完整 PASS |
+| 当前 APK | **装到真机** | sha256 `c33f2c83fe10dcbfd586fe32811e6fd87271a731e9fd6dd6a3fd83dc59a4a1ea`；loader `864e84857d…` |
 
 ### 仍未结案
 
 - **全新初始化回归未重跑**：loader 已进 APK 资产，当前已初始化会话通过；发布前仍需从零初始化一次。
 - **真实 Chrome/Chromium 专用包未验**：本轮完成的是 Electron/Chromium 共用启动、fork/pty、exec-policy 层，不能写成“Chrome 全链路完成”。
-- **GPU 不是稳定路径**：VSCode 验收用 `--disable-gpu` 保底；Chromium GPU 进程仍 OPEN。
+- **GPU 不是稳定路径**：默认策略自动注入 `--disable-gpu` 保底；显式 `--use-gl=` 保留实验入口，Chromium GPU 进程仍 OPEN。
 - `/proc/sys/fs/inotify/max_user_watches` 在 guest 为 EACCES；VSCode/Claude 有非致命警告。
 - Claude `[startup-perf] window marks: EPERM` 仍在，未阻塞窗口、登录页与使用路径。
