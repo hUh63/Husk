@@ -94,6 +94,17 @@ const CHROME_BINARIES: [&[u8]; 10] = [
     b"microsoft-edge",
 ];
 const NO_SANDBOX: &[u8] = b"--no-sandbox";
+/// Android seccomp 下 utility 子进程会 SIGSEGV；把 Network Service 收回浏览器
+/// 进程是目前唯一稳定的兼容路径。
+const NETWORK_IN_PROCESS: &[u8] = b"--enable-features=NetworkServiceInProcess2";
+const NETWORK_IN_PROCESS_FEATURE: &[u8] = b"NetworkServiceInProcess2";
+const IN_PROCESS_GPU: &[u8] = b"--in-process-gpu";
+/// Electron 默认会触发 gnome-keyring 的新密钥环交互；容器里没有用户可操作的
+/// 桌面会话时窗口会被模态框卡死。Chromium 自己的 basic store 不依赖 keyring。
+const PASSWORD_STORE_BASIC: &[u8] = b"--password-store=basic";
+const PASSWORD_STORE_PREFIX: &[u8] = b"--password-store=";
+const ENABLE_FEATURES_PREFIX: &[u8] = b"--enable-features=";
+const DISABLE_FEATURES_PREFIX: &[u8] = b"--disable-features=";
 
 /// 会被视为「调用方已经指定了 profile」的参数。命中任意一个就不再注入。
 const PROFILE_FLAGS: [&[u8]; 3] = [b"-profile", b"--profile", b"-P"];
@@ -163,6 +174,64 @@ unsafe fn argv_has(argv: *const *const CChar, n: usize, want: &[u8]) -> bool {
     let mut i = 0usize;
     while i < n {
         if cstr(*argv.add(i)) == want {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 找最后一个以 `prefix` 开头的 argv 项。Chromium 对重复 switch 的取值行为
+/// 依版本而异，统一按“最后一项生效”处理，避免把调用方的特性表覆盖掉。
+unsafe fn argv_find_prefix(
+    argv: *const *const CChar,
+    n: usize,
+    prefix: &[u8],
+) -> Option<(usize, &'static [u8])> {
+    let mut found = None;
+    let mut i = 0usize;
+    while i < n {
+        let a = cstr(*argv.add(i));
+        if a.len() >= prefix.len() && &a[..prefix.len()] == prefix {
+            found = Some((i, a));
+        }
+        i += 1;
+    }
+    found
+}
+
+fn csv_has_token(list: &[u8], token: &[u8]) -> bool {
+    let mut start = 0usize;
+    while start <= list.len() {
+        let end = list[start..]
+            .iter()
+            .position(|b| *b == b',')
+            .map(|i| start + i)
+            .unwrap_or(list.len());
+        if &list[start..end] == token {
+            return true;
+        }
+        if end == list.len() {
+            break;
+        }
+        start = end + 1;
+    }
+    false
+}
+
+unsafe fn argv_has_csv_token(
+    argv: *const *const CChar,
+    n: usize,
+    prefix: &[u8],
+    token: &[u8],
+) -> bool {
+    let mut i = 0usize;
+    while i < n {
+        let a = cstr(*argv.add(i));
+        if a.len() >= prefix.len()
+            && &a[..prefix.len()] == prefix
+            && csv_has_token(&a[prefix.len()..], token)
+        {
             return true;
         }
         i += 1;
@@ -250,6 +319,131 @@ unsafe fn append(argv: *const *const CChar, n: usize, extra: &[&[u8]]) -> ExecAr
         si += 1;
         *ptrs.add(i) = p as *const CChar;
         i += 1;
+    }
+    *ptrs.add(i) = core::ptr::null();
+    ExecArgs { ptrs, strings }
+}
+
+/// 把 `extra` 插到 argv[0] 之后。Chromium 的 zygote/utility 入口在部分
+/// Electron 打包里只在前部开关阶段读取 `--no-sandbox`；追加到末尾会出现
+/// “参数在 argv 里但 setuid sandbox 仍然启动”的假生效。
+unsafe fn prepend(argv: *const *const CChar, n: usize, extra: &[&[u8]]) -> ExecArgs {
+    let slots = match n.checked_add(extra.len()).and_then(|v| v.checked_add(1)) {
+        Some(v) => v,
+        None => return ExecArgs::none(),
+    };
+    let Some(ptr_bytes) = slots.checked_mul(core::mem::size_of::<*const CChar>()) else {
+        return ExecArgs::none();
+    };
+    let mut strings_len = 0usize;
+    for a in extra.iter() {
+        match strings_len.checked_add(a.len() + 1) {
+            Some(v) => strings_len = v,
+            None => return ExecArgs::none(),
+        }
+    }
+    let ptrs = malloc(ptr_bytes) as *mut *const CChar;
+    if ptrs.is_null() {
+        return ExecArgs::none();
+    }
+    let strings = if strings_len == 0 {
+        core::ptr::null_mut()
+    } else {
+        malloc(strings_len)
+    };
+    if strings_len != 0 && strings.is_null() {
+        free(ptrs as *mut u8);
+        return ExecArgs::none();
+    }
+    let mut i = 0usize;
+    if n > 0 {
+        *ptrs.add(i) = *argv.add(0);
+        i += 1;
+    }
+    let mut si = 0usize;
+    for a in extra.iter() {
+        let p = strings.add(si);
+        core::ptr::copy_nonoverlapping(a.as_ptr(), p, a.len());
+        si += a.len();
+        *strings.add(si) = 0;
+        si += 1;
+        *ptrs.add(i) = p as *const CChar;
+        i += 1;
+    }
+    let mut j = 1usize;
+    while j < n {
+        *ptrs.add(i) = *argv.add(j);
+        i += 1;
+        j += 1;
+    }
+    *ptrs.add(i) = core::ptr::null();
+    ExecArgs { ptrs, strings }
+}
+
+/// 复制 argv，同时替换一项并把若干项插到 argv[0] 后。用于合并已有的
+/// `--enable-features=`，既不丢调用方特性，也不制造重复 switch。
+unsafe fn rewrite(
+    argv: *const *const CChar,
+    n: usize,
+    extra: &[&[u8]],
+    replace_at: usize,
+    replace_value: &[u8],
+) -> ExecArgs {
+    if replace_at >= n {
+        return ExecArgs::none();
+    }
+    let slots = match n.checked_add(extra.len()).and_then(|v| v.checked_add(1)) {
+        Some(v) => v,
+        None => return ExecArgs::none(),
+    };
+    let Some(ptr_bytes) = slots.checked_mul(core::mem::size_of::<*const CChar>()) else {
+        return ExecArgs::none();
+    };
+    let mut strings_len = replace_value.len() + 1;
+    for a in extra.iter() {
+        match strings_len.checked_add(a.len() + 1) {
+            Some(v) => strings_len = v,
+            None => return ExecArgs::none(),
+        }
+    }
+    let ptrs = malloc(ptr_bytes) as *mut *const CChar;
+    if ptrs.is_null() {
+        return ExecArgs::none();
+    }
+    let strings = malloc(strings_len);
+    if strings.is_null() {
+        free(ptrs as *mut u8);
+        return ExecArgs::none();
+    }
+    let mut si = 0usize;
+    let mut i = 0usize;
+    if n > 0 {
+        *ptrs.add(i) = *argv.add(0);
+        i += 1;
+    }
+    for a in extra.iter() {
+        let p = strings.add(si);
+        core::ptr::copy_nonoverlapping(a.as_ptr(), p, a.len());
+        si += a.len();
+        *strings.add(si) = 0;
+        si += 1;
+        *ptrs.add(i) = p as *const CChar;
+        i += 1;
+    }
+    let mut j = 1usize;
+    while j < n {
+        if j == replace_at {
+            let p = strings.add(si);
+            core::ptr::copy_nonoverlapping(replace_value.as_ptr(), p, replace_value.len());
+            si += replace_value.len();
+            *strings.add(si) = 0;
+            si += 1;
+            *ptrs.add(i) = p as *const CChar;
+        } else {
+            *ptrs.add(i) = *argv.add(j);
+        }
+        i += 1;
+        j += 1;
     }
     *ptrs.add(i) = core::ptr::null();
     ExecArgs { ptrs, strings }
@@ -477,17 +671,83 @@ unsafe fn chromium(argv: *const *const CChar, guest_path: &[u8]) -> ExecArgs {
     let Some(n) = argv_len(argv) else {
         return ExecArgs::none();
     };
-    if argv_has(argv, n, NO_SANDBOX) {
-        return ExecArgs::none();
-    }
     if !chromium_like(guest_path) {
         return ExecArgs::none();
     }
-    let out = append(argv, n, &[NO_SANDBOX]);
+    let mut extra: [&[u8]; 4] = [b""; 4];
+    let mut extra_len = 0usize;
+    if !argv_has(argv, n, NO_SANDBOX) {
+        extra[extra_len] = NO_SANDBOX;
+        extra_len += 1;
+    }
+    if !argv_has(argv, n, IN_PROCESS_GPU) {
+        extra[extra_len] = IN_PROCESS_GPU;
+        extra_len += 1;
+    }
+    if argv_find_prefix(argv, n, PASSWORD_STORE_PREFIX).is_none() {
+        extra[extra_len] = PASSWORD_STORE_BASIC;
+        extra_len += 1;
+    }
+
+    // --enable-features may already carry app-specific features. Merge our token
+    // into the last occurrence instead of adding a duplicate switch (duplicates
+    // are ambiguous: depending on the Chromium version, one of them wins).
+    let mut replace_at = usize::MAX;
+    let mut replace_buf = [0u8; PATH_MAX];
+    let mut replace_len = 0usize;
+    if argv_has_csv_token(argv, n, DISABLE_FEATURES_PREFIX, NETWORK_IN_PROCESS_FEATURE) {
+        exec_log(&[
+            b"skip",
+            b"chromium",
+            b"network-in-process-disabled",
+            guest_path,
+        ]);
+    } else if let Some((idx, value)) = argv_find_prefix(argv, n, ENABLE_FEATURES_PREFIX) {
+        let feature_value = &value[ENABLE_FEATURES_PREFIX.len()..];
+        if !csv_has_token(feature_value, NETWORK_IN_PROCESS_FEATURE) {
+            let prefix = ENABLE_FEATURES_PREFIX.len();
+            let need = prefix + feature_value.len() + 1 + NETWORK_IN_PROCESS_FEATURE.len();
+            if need < replace_buf.len() {
+                replace_buf[..prefix].copy_from_slice(ENABLE_FEATURES_PREFIX);
+                replace_buf[prefix..prefix + feature_value.len()].copy_from_slice(feature_value);
+                replace_buf[prefix + feature_value.len()] = b',';
+                let tail = prefix + feature_value.len() + 1;
+                replace_buf[tail..tail + NETWORK_IN_PROCESS_FEATURE.len()]
+                    .copy_from_slice(NETWORK_IN_PROCESS_FEATURE);
+                replace_at = idx;
+                replace_len = need;
+            }
+        }
+    } else {
+        extra[extra_len] = NETWORK_IN_PROCESS;
+        extra_len += 1;
+    }
+
+    if extra_len == 0 && replace_at == usize::MAX {
+        exec_log(&[b"skip", b"chromium", b"already-configured", guest_path]);
+        return ExecArgs::none();
+    }
+
+    let out = if replace_at == usize::MAX {
+        prepend(argv, n, &extra[..extra_len])
+    } else {
+        rewrite(
+            argv,
+            n,
+            &extra[..extra_len],
+            replace_at,
+            &replace_buf[..replace_len],
+        )
+    };
     if out.ptrs.is_null() {
         exec_log(&[b"skip", b"chromium", b"alloc-failed", guest_path]);
     } else {
-        exec_log(&[b"inject", b"chromium", b"--no-sandbox", guest_path]);
+        exec_log(&[
+            b"inject",
+            b"chromium",
+            b"--no-sandbox,--in-process-gpu,--password-store=basic",
+            guest_path,
+        ]);
     }
     out
 }
@@ -496,7 +756,12 @@ unsafe fn chromium(argv: *const *const CChar, guest_path: &[u8]) -> ExecArgs {
 ///
 /// 返回值必须绑定到一个局部变量（它持有分配的内存），调用方用
 /// [`ExecArgs::as_ptr`] 取真正的指针。
-pub unsafe fn ensure_args(guest_path: &[u8], argv: *const *const CChar) -> ExecArgs {
+pub unsafe fn ensure_args(
+    rfd: CInt,
+    guest_path: &[u8],
+    argv: *const *const CChar,
+    envp: *const *const CChar,
+) -> ExecArgs {
     if argv.is_null() {
         return ExecArgs::none();
     }
@@ -508,5 +773,29 @@ pub unsafe fn ensure_args(guest_path: &[u8], argv: *const *const CChar) -> ExecA
     if guest_path == FIREFOX_BIN || guest_path == FIREFOX_BIN_REAL {
         return firefox(argv);
     }
-    chromium(argv, guest_path)
+    // VS Code's `code` launcher reuses the Electron binary as Node
+    // (`ELECTRON_RUN_AS_NODE=1`) for its CLI and helper processes. In that mode
+    // Chromium switches are ordinary Node options; injecting them makes
+    // `code --version` fail with "bad option: --no-sandbox".
+    if crate::env_lookup_list(envp, b"ELECTRON_RUN_AS_NODE").is_some() {
+        exec_log(&[b"skip", b"chromium", b"electron-run-as-node", guest_path]);
+        return ExecArgs::none();
+    }
+    let direct = chromium(argv, guest_path);
+    if !direct.ptrs.is_null() {
+        return direct;
+    }
+    // The caller may have named a symlink such as `/usr/bin/claude-desktop`.
+    // The real Chromium/Electron ELF is then in the target directory, so a
+    // directory/sandbox or basename check on the link path alone is wrong.
+    let mut resolved = [0u8; PATH_MAX];
+    if let Some(n) = crate::exec_policy_resolved_path(rfd, guest_path, &mut resolved) {
+        if n != guest_path.len() || &resolved[..n] != guest_path {
+            let resolved_args = chromium(argv, &resolved[..n]);
+            if !resolved_args.ptrs.is_null() {
+                return resolved_args;
+            }
+        }
+    }
+    ExecArgs::none()
 }

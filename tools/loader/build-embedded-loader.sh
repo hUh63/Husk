@@ -65,7 +65,7 @@ TOOLS=$ROOT/runtime/target/release/nr-tools
 # unit tests all stay green while the shipped loader no longer intercepts.
 # (This is not hypothetical: it happened to the SCM_RIGHTS orphan-fd check on
 # 2026-11-26 and was only caught by grepping the built artifact.)
-for sym in open openat ioctl mmap close dup dup2 dup3 execve read \
+for sym in open openat ioctl mmap close dup dup2 dup3 execve read fork forkpty \
            stat fstat unlink rename mkdir chmod chown utimensat; do
   "$NDK/llvm-nm" -D --defined-only "$SHIM" | awk '{print $3}' | grep -qx "$sym" || {
     echo "build-embedded-loader: shim does not export $sym" >&2
@@ -88,6 +88,17 @@ $NDK/llvm-objcopy -O binary init-hook.o init-hook.bin
 scan patch "$LOADER" ld-stage1.so \
     --version 2.35 --expect set_robust_list=1 --expect rseq=1
 embed "$SHIM" ld-stage1.so init-hook.bin ld-embedded.so
+
+# The interpose table carries symbol names as data, so a raw `fork` wrapper can
+# be present in the shim yet absent from the shipped loader if `embed` skipped
+# it. Assert against the actual artifact, not just the intermediate shim.
+STRINGS=${STRINGS:-strings}
+for sym in fork forkpty execve openat; do
+  "$STRINGS" ld-embedded.so | grep -qx "$sym" || {
+    echo "build-embedded-loader: final loader has no interpose entry for $sym" >&2
+    exit 1
+  }
+done
 
 # The guest libc carries the same calls (its own pthread path and _Fork). It
 # lives in the rootfs, not in this repo, so the patched file is produced here and

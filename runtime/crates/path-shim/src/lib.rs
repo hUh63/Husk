@@ -33,9 +33,8 @@ extern "C" {
     fn fdopen(fd: CInt, mode: *const CChar) -> *mut u8;
     fn fflush(stream: *mut u8) -> CInt;
     fn fileno(stream: *mut u8) -> CInt;
-    // dlmopen 不再从这里声明：shim 自己导出了同名钩子，外部调用会解析到自己身上。
-    // 原版地址由 `real_dlmopen_addr()` 从 link map 里按「跳过自己的地址」取。
-    fn fork() -> CInt;
+    // fork 也不再从这里声明：shim 自己导出了同名钩子，外部调用会解析到自己身上。
+    // 原版地址由 `real_fork_addr()` 从 link map 里按「跳过自己的地址」取。
     fn posix_spawnattr_getflags(attr: *const u8, flags: *mut i16) -> CInt;
     fn posix_spawnattr_getpgroup(attr: *const u8, pgroup: *mut CInt) -> CInt;
     fn posix_spawnattr_getsigmask(attr: *const u8, sigmask: *mut u8) -> CInt;
@@ -2030,6 +2029,48 @@ unsafe fn abs_guest(path: *const CChar, out: &mut [u8; PATH_MAX]) -> Option<usiz
         hop += 1;
     }
     Some(n)
+}
+
+/// Resolve the final symlink target for exec-policy classification.
+///
+/// `/usr/bin/claude-desktop` is a symlink to `/usr/lib/claude-desktop/claude-desktop`.
+/// Policy must classify the final ELF, not the directory containing the link.
+/// The resolved path is returned in guest coordinates; no policy decision is
+/// made from the host path.
+pub(crate) unsafe fn exec_policy_resolved_path(
+    rfd: CInt,
+    gp: &[u8],
+    out: &mut [u8],
+) -> Option<usize> {
+    if rfd < 0 || gp.first() != Some(&b'/') || pseudo_path(gp) || under_root(gp) {
+        return None;
+    }
+    let fd = rc::resolve_final(rfd, gp, true).ok()?;
+    let mut real = [0u8; PATH_MAX];
+    let rn = fd_real_path(fd, &mut real);
+    rc::close(fd);
+    let rn = rn?;
+    let root = guest_root();
+    if root.len() <= 1
+        || rn < root.len()
+        || &real[..root.len()] != root
+        || (rn != root.len() && real[root.len()] != b'/')
+    {
+        return None;
+    }
+    let gl = rn - root.len();
+    if gl == 0 {
+        if out.is_empty() {
+            return None;
+        }
+        out[0] = b'/';
+        return Some(1);
+    }
+    if gl > out.len() {
+        return None;
+    }
+    out[..gl].copy_from_slice(&real[root.len()..rn]);
+    Some(gl)
 }
 
 /// 是否落在宿主共享存储树里（`/sdcard`、`/storage`）。与 `shared_storage()` 同一套前缀。
@@ -11098,9 +11139,7 @@ impl ExecEnv {
         while i < PROPAGATE.len() {
             if let Some(v) = prop[i] {
                 prop_n += 1;
-                match strings_len
-                    .checked_add(PROPAGATE[i].len() + 1 + v.len() + 1)
-                {
+                match strings_len.checked_add(PROPAGATE[i].len() + 1 + v.len() + 1) {
                     Some(t) => strings_len = t,
                     None => return no_augment,
                 }
@@ -11338,7 +11377,7 @@ pub unsafe extern "C" fn execve(
     // 命令行策略：一次 exec 该补的参数只在这里补。壳能被绕过（程序自己生成的
     // desktop 条目直指二进制），execve 不能——所有入口最后都折到这一个符号。
     // 幂等：调用方自己给的参数永远优先。
-    let augmented_argv = execpolicy::ensure_args(&gp[..n], argv);
+    let augmented_argv = execpolicy::ensure_args(rfd, &gp[..n], argv, envp);
     let argv = augmented_argv.as_ptr(argv);
     // The path exactly as this call named it (guest-absolute, NUL terminated).
     // A script's interpreter has to receive *this* string and not the resolved
@@ -13587,6 +13626,346 @@ unsafe fn search_guest_path(f: &[u8], out: &mut [u8; PATH_MAX]) -> Option<usize>
         }
     }
     None
+}
+
+// ---------------------------------------------------------------- fork ---
+//
+// Electron/V8 在启动时会给 JIT 隔离区调用 `madvise(..., MADV_DONTFORK)`；
+// 实测 Electron-as-Node 的 534 个 VMA 里有 513 个带 `dc`，连 libc、loader、
+// 栈和堆都在其中。Node/libuv 随后调用普通 `fork()` 时，子进程只有 21 个 VMA，
+// 从 `_Fork()` 返回第一步就 SIGSEGV —— 这解释了 VSCode 的 agentHost/ptyHost/
+// shared-process 全部 `code 11`，以及集成终端拿不到 shell env。
+//
+// 修法不是永久关闭 V8 隔离，而是在一次 fork 前后做最小窗口：
+//   1. 从 /proc/self/smaps 保存所有带 `dc` 的精确 VMA 范围；
+//   2. 临时 MADV_DOFORK，让子进程完整继承；
+//   3. 调用 libc 原版 fork；
+//   4. 父、子进程都把原范围恢复成 MADV_DONTFORK。
+// 扫描、保存和恢复只用裸 syscall 与静态存储，不走 malloc / Rust 分配器。
+const SYS_MADVISE: usize = 233;
+const MADV_DONTFORK: usize = 10;
+const MADV_DOFORK: usize = 11;
+const FORK_RANGE_MAX: usize = 2048;
+
+#[derive(Clone, Copy)]
+struct ForkRange {
+    start: usize,
+    end: usize,
+}
+
+static mut FORK_RANGES: [ForkRange; FORK_RANGE_MAX] =
+    [ForkRange { start: 0, end: 0 }; FORK_RANGE_MAX];
+static mut FORK_RANGE_N: usize = 0;
+static FORK_FIX_LOCK: AtomicBool = AtomicBool::new(false);
+static REAL_FORK: AtomicUsize = AtomicUsize::new(0);
+static REAL_FORK_LOCK: AtomicU8 = AtomicU8::new(0);
+static REAL_FORKPTY: AtomicUsize = AtomicUsize::new(0);
+static REAL_FORKPTY_LOCK: AtomicU8 = AtomicU8::new(0);
+
+type ForkFn = unsafe extern "C" fn() -> CInt;
+type ForkptyFn = unsafe extern "C" fn(*mut CInt, *mut CChar, *const u8, *const u8) -> CInt;
+
+unsafe fn real_fork_addr() -> usize {
+    let v = REAL_FORK.load(Ordering::Acquire);
+    if v != 0 {
+        return v;
+    }
+    if REAL_FORK_LOCK
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        let mut i = 0u32;
+        while i < 200_000 {
+            let v = REAL_FORK.load(Ordering::Acquire);
+            if v != 0 {
+                return v;
+            }
+            i += 1;
+            core::hint::spin_loop();
+        }
+        return 0;
+    }
+    let m = boot::nr_get_main_map();
+    let a =
+        boot::nr_resolve_name_skip(m, b"fork\0".as_ptr() as usize, b"fork".len(), fork as usize);
+    if a != 0 {
+        REAL_FORK.store(a, Ordering::Release);
+    }
+    REAL_FORK_LOCK.store(0, Ordering::Release);
+    a
+}
+
+unsafe fn real_forkpty_addr() -> usize {
+    let v = REAL_FORKPTY.load(Ordering::Acquire);
+    if v != 0 {
+        return v;
+    }
+    if REAL_FORKPTY_LOCK
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        let mut i = 0u32;
+        while i < 200_000 {
+            let v = REAL_FORKPTY.load(Ordering::Acquire);
+            if v != 0 {
+                return v;
+            }
+            i += 1;
+            core::hint::spin_loop();
+        }
+        return 0;
+    }
+    let m = boot::nr_get_main_map();
+    let a = boot::nr_resolve_name_skip(
+        m,
+        b"forkpty\0".as_ptr() as usize,
+        b"forkpty".len(),
+        forkpty as usize,
+    );
+    if a != 0 {
+        REAL_FORKPTY.store(a, Ordering::Release);
+    }
+    REAL_FORKPTY_LOCK.store(0, Ordering::Release);
+    a
+}
+
+fn hex_digit(b: u8) -> Option<usize> {
+    match b {
+        b'0'..=b'9' => Some((b - b'0') as usize),
+        b'a'..=b'f' => Some((b - b'a' + 10) as usize),
+        b'A'..=b'F' => Some((b - b'A' + 10) as usize),
+        _ => None,
+    }
+}
+
+/// Parse the `start-end` prefix of an smaps mapping header.
+fn parse_map_range(line: &[u8]) -> Option<(usize, usize)> {
+    let mut i = 0usize;
+    let mut start = 0usize;
+    let mut saw = false;
+    while i < line.len() {
+        match hex_digit(line[i]) {
+            Some(v) => {
+                start = start.checked_mul(16)?.checked_add(v)?;
+                saw = true;
+                i += 1;
+            }
+            None => break,
+        }
+    }
+    if !saw || i >= line.len() || line[i] != b'-' {
+        return None;
+    }
+    i += 1;
+    let mut end = 0usize;
+    saw = false;
+    while i < line.len() {
+        match hex_digit(line[i]) {
+            Some(v) => {
+                end = end.checked_mul(16)?.checked_add(v)?;
+                saw = true;
+                i += 1;
+            }
+            None => break,
+        }
+    }
+    if !saw || end <= start {
+        return None;
+    }
+    Some((start, end))
+}
+
+fn flags_have_dontcopy(line: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < line.len() {
+        while i < line.len() && line[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let begin = i;
+        while i < line.len() && !line[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if &line[begin..i] == b"dc" {
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn push_fork_range(start: usize, end: usize) -> bool {
+    let n = FORK_RANGE_N;
+    if n >= FORK_RANGE_MAX {
+        return false;
+    }
+    FORK_RANGES[n] = ForkRange { start, end };
+    FORK_RANGE_N = n + 1;
+    true
+}
+
+unsafe fn smaps_line(line: &[u8], current: &mut Option<(usize, usize)>, overflow: &mut bool) {
+    if let Some(range) = parse_map_range(line) {
+        *current = Some(range);
+        return;
+    }
+    if line.starts_with(b"VmFlags:") {
+        if let Some((start, end)) = *current {
+            if flags_have_dontcopy(line) && !push_fork_range(start, end) {
+                *overflow = true;
+            }
+        }
+    }
+}
+
+/// Read `/proc/self/smaps` without entering our path shim. Lines longer than
+/// the 256-byte prefix are truncated deliberately: mapping ranges and VmFlags
+/// both live in the prefix, while a long file name must not force allocation.
+unsafe fn scan_dontfork_ranges() -> (usize, bool) {
+    FORK_RANGE_N = 0;
+    let path = b"/proc/self/smaps\0";
+    let fd = syscall4(SYS_OPENAT, AT_FDCWD as usize, path.as_ptr() as usize, 0, 0);
+    if fd < 0 {
+        return (0, false);
+    }
+    let mut chunk = [0u8; 4096];
+    let mut line = [0u8; 256];
+    let mut line_len = 0usize;
+    let mut line_overflow = false;
+    let mut current = None;
+    let mut ranges_overflow = false;
+    loop {
+        let r = syscall4(
+            SYS_READ,
+            fd as usize,
+            chunk.as_mut_ptr() as usize,
+            chunk.len(),
+            0,
+        );
+        if r <= 0 {
+            break;
+        }
+        let mut i = 0usize;
+        while i < r as usize {
+            let b = chunk[i];
+            if b == b'\n' {
+                if !line_overflow {
+                    smaps_line(&line[..line_len], &mut current, &mut ranges_overflow);
+                }
+                line_len = 0;
+                line_overflow = false;
+            } else if line_len < line.len() {
+                line[line_len] = b;
+                line_len += 1;
+            } else {
+                // Keep only the prefix. The eventual newline still terminates
+                // the current logical line and must reset the accumulator.
+                line_overflow = true;
+            }
+            i += 1;
+        }
+    }
+    if line_len != 0 && !line_overflow {
+        smaps_line(&line[..line_len], &mut current, &mut ranges_overflow);
+    }
+    syscall4(SYS_CLOSE, fd as usize, 0, 0, 0);
+    (FORK_RANGE_N, ranges_overflow)
+}
+
+unsafe fn set_fork_ranges(n: usize, advice: usize) -> usize {
+    let mut failed = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        let r = FORK_RANGES[i];
+        let len = r.end.saturating_sub(r.start);
+        let ret = syscall4(SYS_MADVISE, r.start, len, advice, 0);
+        if ret < 0 {
+            failed += 1;
+        }
+        i += 1;
+    }
+    failed
+}
+
+unsafe fn with_fork_dofork(label: &[u8], call: impl FnOnce() -> CInt) -> CInt {
+    while FORK_FIX_LOCK
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    // These operations are allowed to clobber errno; preserve the libc
+    // contract for both success and failure after the temporary madvise window.
+    let entry_errno = *__errno_location();
+    let (n, overflow) = scan_dontfork_ranges();
+    let failed_set = set_fork_ranges(n, MADV_DOFORK);
+    let child = call();
+    let call_errno = *__errno_location();
+    let failed_restore = set_fork_ranges(n, MADV_DONTFORK);
+    *__errno_location() = if child < 0 { call_errno } else { entry_errno };
+
+    if dbg_on() {
+        dbg(&[label]);
+        dbg(&[b"-dofork ranges="]);
+        dbgn(&[], n as i64);
+        if overflow {
+            dbg(&[label]);
+            dbg(&[b"-dofork ranges-overflow\n"]);
+        }
+        if failed_set != 0 {
+            dbg(&[label]);
+            dbg(&[b"-dofork set-failed="]);
+            dbgn(&[], failed_set as i64);
+        }
+        if failed_restore != 0 {
+            dbg(&[label]);
+            dbg(&[b"-dofork restore-failed="]);
+            dbgn(&[], failed_restore as i64);
+        }
+    }
+    FORK_FIX_LOCK.store(false, Ordering::Release);
+    child
+}
+
+/// Interposed `fork()`.
+///
+/// `NR_FORK_DOFORK=0` is a rollback switch for attribution. With it set the
+/// call goes straight to libc, reproducing the old Electron code-11 behavior.
+#[no_mangle]
+pub unsafe extern "C" fn fork() -> CInt {
+    let addr = real_fork_addr();
+    if addr == 0 {
+        *__errno_location() = 38; // ENOSYS: never recurse into ourselves
+        return -1;
+    }
+    let real: ForkFn = core::mem::transmute(addr);
+    if matches!(env_lookup(b"NR_FORK_DOFORK"), Some(v) if v == b"0" || v == b"off") {
+        return real();
+    }
+    with_fork_dofork(b"fork", || real())
+}
+
+/// Interposed `forkpty()`.
+///
+/// glibc's `forkpty` calls its private `__fork` directly, bypassing the public
+/// `fork` interposition above. node-pty imports `forkpty@GLIBC_2.17`, so without
+/// this wrapper VSCode's integrated terminal still lost every `MADV_DONTFORK`
+/// VMA and its child died with SIGSEGV before `execvp`.
+#[no_mangle]
+pub unsafe extern "C" fn forkpty(
+    amaster: *mut CInt,
+    name: *mut CChar,
+    termp: *const u8,
+    winp: *const u8,
+) -> CInt {
+    let addr = real_forkpty_addr();
+    if addr == 0 {
+        *__errno_location() = 38; // ENOSYS: never recurse into ourselves
+        return -1;
+    }
+    let real: ForkptyFn = core::mem::transmute(addr);
+    if matches!(env_lookup(b"NR_FORK_DOFORK"), Some(v) if v == b"0" || v == b"off") {
+        return real(amaster, name, termp, winp);
+    }
+    with_fork_dofork(b"forkpty", || real(amaster, name, termp, winp))
 }
 
 unsafe fn spawn_common(
