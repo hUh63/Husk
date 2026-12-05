@@ -7,6 +7,53 @@
 **每条结论都带证据编号**，原始输出在 `docs/design/evidence/`。0.0.1 之前的工程日记（36 条，
 按时间顺序）在 [`docs/design/DEVLOG.md`](docs/design/DEVLOG.md)。
 
+## [0.0.40] - 2026-12-06
+
+这一版把进程间的约定从壳脚本搬进加载器：沙箱参数与 Firefox 参数统一在 `execve` 注入，路径缓存三层启用并做了失效收口，Chromium 系（Chromium / Electron / VSCode / Claude Desktop）第一次能在本运行时下启动并出窗口。性能数字按机型分别给，不外推。
+
+### 变更
+
+- **路径层缓存三层落地，并给出分层开关。** `NR_PERF_CACHE` 变成位掩码：`1`=cwd、`2`=fd→路径、`4`=父目录 fd、`7`=全开、`0`=全关。同一台设备同一次编译的前后对照（RMX3357 / 天玑 / Android 13，`os.stat` × 20,000，3 轮取最小）：绝对路径 **19.13 µs → 3.77 µs（5.1×）**，相对路径 **21.23 µs → 3.82 µs（5.6×）**，裸 `getpid()` **0.26 µs → 0.26 µs（对照组不变）**。证据 `bench-20261202-interception`。
+- **缓存的稳定性和收益都做了收口。** `close` / `dup2` / `dup3` / `fcntl(F_DUPFD)` / `close_range` 全部清对应缓存（fd 号会被复用，不清就是拿旧路径当新 fd）；`FDC` 表 8→64、父目录改单槽快路、挂载表节流 128→32。这三项是「缓存有没有用」和「缓存会不会骗人」的两面。
+- **沙箱策略与 Firefox 参数统一到 `execve`。** 新增 `runtime/crates/path-shim/src/execpolicy.rs`（843 行）：策略在加载器层注入，不再依赖每个程序的壳脚本，因此不存在"外壳被绕过 → 沙箱参数丢失"的入口。加载器自身参数跨 `env -i` 传播（`17f1ba8`）。证据 `394-interception-map-and-info-channel`。
+- **`stat` 成功后残留的 `errno=ENOENT` 修掉。** 之前调用成功但 `errno` 停在 ENOENT，glibc 的 `errno` 敏感路径会误判，`stat` 候选识别也跟着错。证据 `393-stat-errno-alternatives`。
+
+### 修复
+
+- **Chromium 系能在本运行时下启动并出窗口。** 四处根因：①`access()` 做父目录权限检查时二次反查「可能已被并发复用」的最终 fd（`0813937`）；②Electron 默认 Wayland 启动与合成 MAC 地址（`9fe2025`）；③`fork` 映射保留与子进程稳定（`b34ef45`）；④exec 策略只在 Electron 场景放行 Node、跳过 crashpad helper（`9f4e33b`）。证据 `395-electron-fork-forkpty`、`396-chromium-locale-fd-race`。
+- **Electron 默认启动方式与 MAC 验证闭环。** 台账 `ff0ca6a`、`5731a6a`、`29abaf3` 记录 Chromium Wayland 窗口、本地 JS 执行与 VSCode / Claude Desktop 的复验结果。
+- **Firefox 子进程不再被补 `-profile`**（标签页空白 / 139 的直接原因，`6af8f20`）。
+- **父目录缓存快路不再吃掉 `AT_SYMLINK_NOFOLLOW`**（`b836369`）。这条是缓存上线后暴露出来的语义回归：快路为了省一次查找，把 NOFOLLOW 丢了，`oosplash` 因此读错。
+- **`/sdcard` 上的 `..` 词法折叠、`mkdir -p`、子进程 cwd 修好**（`fe26a42`）。共享存储里 `..` 以前一律拒绝（防爬出宿主根），代价是所有 `mkdir -p` / `realpath` / `cd ..` 在 `/sdcard` 上坏掉；现在词法折叠后在树内放行，折出界仍拒绝。
+- **`env -i` 清空环境后子进程不再被 Android seccomp 打死**（`17f1ba8`）。
+
+### 性能口径（必须带机型，不许外推）
+
+| 设备 | 无缓存 | 有缓存 | 提升 |
+|---|---:|---:|---:|
+| RMX3357（天玑 / Android 13） | 19.13 µs | 3.77 µs | 5.1× |
+| PLE110（SM8735 / Android 16） | 22.73 µs | 15.67 µs | **1.45×** |
+
+PLE110 上的复测是 2026-12-06 在全新容器做的，只改 `NR_PERF_CACHE` 位掩码：`0`→22.73 µs、`1`→15.94、`2`→15.77、`4`→16.20、`7`→15.67 µs。浅路径 12.16 µs、深路径 15.56 µs（只多 3.4 µs，证明缓存生效）、`getpid` 0.19 µs（证明测量本身没问题）。
+
+**两个结论要分开说：**
+1. 缓存机制在两个平台上都生效；
+2. 「5.1 倍」是 RMX3357 的结论，**不是产品级结论**。Android 16 那台的单次 syscall 地板约 15.7 µs，是 RMX3357 的 4 倍，缓存省下的部分被吃掉大半，且单独打开任意一层就基本到顶——瓶颈在每次被拦截 syscall 的固定成本，不在缓存策略。
+
+地板差异的成因（推断是 Android 16 的 `untrusted_app` seccomp 更严、SIGSYS 往返更贵）**未验证**，验证方式是统计单位时间 SIGSYS 次数并对比两层系统的过滤器内容。
+
+### 与 PRoot 的关系
+
+**不提供新的 Husk : PRoot 比例。** 现行对照数据仍是 2026-11-24 的基准（`stat` × 20,000：Husk 650 ms、PRoot 3,734 ms，5.7×），PRoot 没有在 2026-12-03 之后的新条件下重测，两套测量方法（单次绝对值 vs 20,000 次中位数）也不能拼成一个成绩。要新比例必须同机、同 rootfs、同脚本重跑。
+
+### 代价
+
+- 缓存是**分阶段启用**的：首次启动桌面关闭（`0`），成功起来后写预热标记，之后每次 `7`。只有第一轮桌面走非缓存路径，这是保守兜底，不是性能损失。
+- `execpolicy` 在加载器层注入意味着**策略不可由被启动程序自行覆盖**；需要不同参数的场景必须走正式配置，不能靠改壳脚本。
+- Electron / Chromium 仍跑在 `--no-sandbox`（本机内核无 userns），安全性依赖容器边界，不依赖 Chromium 沙箱。
+
+[0.0.40]: https://github.com/xishanp/Husk/releases/tag/v0.0.40
+
 ## [0.0.39] - 2026-12-01
 
 ### 变更
