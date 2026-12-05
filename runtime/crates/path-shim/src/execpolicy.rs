@@ -79,6 +79,10 @@ const FIREFOX_PROFILE: &[u8] = b"/opt/firefox/doro-profile";
 /// 它是判断「这个二进制是不是 Chromium 系」最可靠的信号 —— 比名字可靠，
 /// Electron 应用的可执行文件名五花八门（electron / 某 App 自己的名字）。
 const CHROME_SANDBOX_NAME: &[u8] = b"/chrome-sandbox";
+/// Crashpad's helper is an ELF in the Chromium directory, but it does not parse
+/// Chromium browser switches. Treating it as the browser caused a noisy
+/// `unrecognized option '--no-sandbox'` on every Claude/VSCode launch.
+const CHROME_CRASHPAD: &[u8] = b"chrome_crashpad_handler";
 /// 名字兜底：发行版自带的 Chromium/Chrome 不一定被我们扫到沙箱文件
 /// （比如包管理器把它放在 ../chrome-sandbox），再按 basename 认一次。
 const CHROME_BINARIES: [&[u8]; 10] = [
@@ -620,6 +624,11 @@ unsafe fn is_elf(guest: &[u8]) -> bool {
 
 /// 这个二进制是不是 Chromium 系（Chrome / Chromium / Electron 应用）。
 unsafe fn chromium_like(guest_path: &[u8]) -> bool {
+    let base = basename(guest_path);
+    if base == CHROME_CRASHPAD {
+        exec_log(&[b"skip", b"chromium", b"crashpad-helper", guest_path]);
+        return false;
+    }
     // 1) 同目录下有 chrome-sandbox —— Electron/Chromium 打包的通用特征。
     if guest_path.len() > 1 {
         let mut i = guest_path.len();
@@ -647,7 +656,6 @@ unsafe fn chromium_like(guest_path: &[u8]) -> bool {
         }
     }
     // 2) 名字兜底。
-    let base = basename(guest_path);
     for b in CHROME_BINARIES.iter() {
         if base == *b {
             return true;
@@ -777,7 +785,14 @@ pub unsafe fn ensure_args(
     // (`ELECTRON_RUN_AS_NODE=1`) for its CLI and helper processes. In that mode
     // Chromium switches are ordinary Node options; injecting them makes
     // `code --version` fail with "bad option: --no-sandbox".
-    if crate::env_lookup_list(envp, b"ELECTRON_RUN_AS_NODE").is_some() {
+    let run_as_node = matches!(
+        crate::env_lookup_list(envp, b"ELECTRON_RUN_AS_NODE"),
+        Some(v) if v == b"1" || v == b"true" || v == b"yes" || v == b"on"
+    );
+    // ELECTRON_RUN_AS_NODE is inherited by ordinary child processes too.
+    // Skip only when the exec target itself is a Chromium-family ELF; logging
+    // every `cat`, `git`, or `bwrap` as a Chromium skip hid the real ambiguity.
+    if run_as_node && chromium_like(guest_path) {
         exec_log(&[b"skip", b"chromium", b"electron-run-as-node", guest_path]);
         return ExecArgs::none();
     }
@@ -791,6 +806,15 @@ pub unsafe fn ensure_args(
     let mut resolved = [0u8; PATH_MAX];
     if let Some(n) = crate::exec_policy_resolved_path(rfd, guest_path, &mut resolved) {
         if n != guest_path.len() || &resolved[..n] != guest_path {
+            if run_as_node && chromium_like(&resolved[..n]) {
+                exec_log(&[
+                    b"skip",
+                    b"chromium",
+                    b"electron-run-as-node",
+                    &resolved[..n],
+                ]);
+                return ExecArgs::none();
+            }
             let resolved_args = chromium(argv, &resolved[..n]);
             if !resolved_args.ptrs.is_null() {
                 return resolved_args;
