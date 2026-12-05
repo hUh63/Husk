@@ -8583,6 +8583,28 @@ unsafe fn syscall5(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize) -
 // sits right there in the rootfs, and that alone breaks module resolution for
 // every node script (npm, babel, Claude CLI). Route the path-carrying numbers
 // through the same entries libc uses and pass everything else straight through.
+
+/// glibc 的 `syscall()` 会把内核返回的 `-errno` 折成 `-1` 并写 `errno`。
+/// 我们替换了 glibc 的这个入口，就必须自己折：否则调用方拿到裸的 `-22`，
+/// 而 `errno` 还是上一次调用遗留的值。
+///
+/// 真机后果（2026-12-05，Chromium 150）：
+/// `mojo/core/channel_linux.cc:947` 的探针是
+/// `PCHECK(ret < 0 && (errno == EINVAL || errno == ENOSYS || errno == EPERM))`，
+/// 它拿到 `ret = -22`（对的）但 `errno` 是 0/ENOENT（错的）→ 直接 FATAL，
+/// 所有 Chromium 系进程在 mojo 建通道那一步集体 SIGTRAP。微信报的
+/// `Failed to move to new namespace … errno = Success` 也是同一个 bug。
+#[inline]
+unsafe fn syscall_errno(ret: CLong) -> CLong {
+    // Linux 把 -1..-4095 保留给 errno；其余负数（含 int 返回值）原样透传。
+    if ret < 0 && ret > -4096 {
+        *__errno_location() = (-ret) as CInt;
+        -1
+    } else {
+        ret
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn syscall(
     nr: CLong,
@@ -8599,7 +8621,7 @@ pub unsafe extern "C" fn syscall(
     if dbg_on() && nr as i32 == 56 && a2 != 0 {
         dbg_file(&[b"raw-syscall openat ", bytes(a2 as *const CChar), b"\n"]);
     }
-    match nr as i32 {
+    let ret: CLong = match nr as i32 {
         291 => statx(
             a1 as CInt,
             a2 as *const CChar,
@@ -8665,7 +8687,8 @@ pub unsafe extern "C" fn syscall(
             a5 as CInt,
         ) as CLong,
         _ => syscall6(nr as usize, a1, a2, a3, a4, a5, a6) as CLong,
-    }
+    };
+    syscall_errno(ret)
 }
 
 #[no_mangle]
