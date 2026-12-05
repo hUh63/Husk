@@ -1838,13 +1838,13 @@ pub unsafe fn set_guest_cwd() {
 /// fchdir, or from another thread - and a per-call buffer means concurrent
 /// path resolution cannot observe a half-written one.
 unsafe fn cwd_into(out: &mut [u8; PATH_MAX]) -> usize {
-    if CWD_CACHE_LEN != 0 && CWD_CACHE_LEN < PATH_MAX && !cache_off() {
+    if CWD_CACHE_LEN != 0 && CWD_CACHE_LEN < PATH_MAX && cache_on(CACHE_BIT_CWD) {
         let l = CWD_CACHE_LEN;
         out[..l].copy_from_slice(&CWD_CACHE[..l]);
         return l;
     }
     let n = cwd_compute(out);
-    if n != 0 && n < PATH_MAX && ROOT_REAL_LEN != 0 && !cache_off() {
+    if n != 0 && n < PATH_MAX && ROOT_REAL_LEN != 0 && cache_on(CACHE_BIT_CWD) {
         CWD_CACHE[..n].copy_from_slice(&out[..n]);
         CWD_CACHE_LEN = n;
     }
@@ -5505,7 +5505,7 @@ unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt 
         while cut > 0 && gp[cut - 1] != b'/' {
             cut -= 1;
         }
-        if n > 1 && cut > 0 && cut < n && !cache_off() {
+        if n > 1 && cut > 0 && cut < n && cache_on(CACHE_BIT_PFD) {
             let dirlen = if cut <= 1 { 1 } else { cut - 1 };
             let namelen = n - cut;
             if namelen < 255 {
@@ -6175,27 +6175,61 @@ static mut FDC_GEN: u32 = 1;
 static mut CWD_CACHE: [u8; PATH_MAX] = [0; PATH_MAX];
 static mut CWD_CACHE_LEN: usize = 0;
 
-static CACHE_OFF: AtomicU8 = AtomicU8::new(0);
+/// 缓存分层开关（位掩码），0xFF = 还没算过。
+///
+/// 三条缓存是新容器首帧 139 的嫌疑人，必须能单独开：
+///   1 = cwd 缓存          2 = fd->路径 缓存        4 = 父目录 fd 缓存
+/// `NR_PERF_CACHE=1/on/yes/all` 等于 7（三层全开）；写数字按位掩码解析；
+/// `NR_NOCACHE=1` 仍然一律清零，优先级最高。
+const CACHE_BIT_CWD: u8 = 1;
+const CACHE_BIT_FDP: u8 = 2;
+const CACHE_BIT_PFD: u8 = 4;
+static CACHE_MASK: AtomicU8 = AtomicU8::new(0xFF);
 
 /// 性能缓存（父目录 fd、cwd、fd→路径、挂载表节流）默认关闭。
 ///
 /// 这批缓存曾与全新容器首帧 SIGSEGV(139) 强相关，但尚未定位到具体哪一层；
 /// P0 先保证路径身份统一和桌面稳定，0.0.40 再用 `NR_PERF_CACHE=1` 按层做
 /// 真机实验。`NR_NOCACHE=1` 仍保留为强制关闭开关，优先级最高。
-unsafe fn cache_off() -> bool {
-    match CACHE_OFF.load(Ordering::Relaxed) {
-        0 => {
-            let forced_off = env_lookup(b"NR_NOCACHE").is_some();
-            let enabled = matches!(
-                env_lookup(b"NR_PERF_CACHE"),
-                Some(v) if v == b"1" || v == b"on" || v == b"yes"
-            );
-            let off = forced_off || !enabled;
-            CACHE_OFF.store(if off { 2 } else { 1 }, Ordering::Relaxed);
-            off
+unsafe fn cache_mask() -> u8 {
+    match CACHE_MASK.load(Ordering::Relaxed) {
+        0xFF => {
+            let mut m = 0u8;
+            if env_lookup(b"NR_NOCACHE").is_none() {
+                if let Some(v) = env_lookup(b"NR_PERF_CACHE") {
+                    if v == b"on" || v == b"yes" || v == b"all" {
+                        m = 7;
+                    } else if !v.is_empty() {
+                        // 全部是数字：1 就是 1（只开 cwd），3 是 cwd+fd->路径，7 是三层全开。
+                        // 注意 "1" 历史上表示「全开」，所以 "1" 单独特判成 7。
+                        let mut acc = 0u32;
+                        let mut ok = true;
+                        for c in v {
+                            if !c.is_ascii_digit() {
+                                ok = false;
+                                break;
+                            }
+                            acc = acc.saturating_mul(10).saturating_add((c - b'0') as u32);
+                        }
+                        if ok {
+                            m = if acc == 1 { 7 } else { (acc & 7) as u8 };
+                        }
+                    }
+                }
+            }
+            CACHE_MASK.store(m, Ordering::Relaxed);
+            m
         }
-        v => v == 2,
+        v => v,
     }
+}
+
+unsafe fn cache_on(bit: u8) -> bool {
+    cache_mask() & bit != 0
+}
+
+unsafe fn cache_off() -> bool {
+    cache_mask() == 0
 }
 
 unsafe fn fd_cache_drop(fd: CInt) {
@@ -6322,7 +6356,7 @@ unsafe fn pfd_put(key: &[u8], fd: CInt) {
 
 /// Read the kernel's real path for an already-open descriptor.
 unsafe fn fd_real_path(fd: CInt, out: &mut [u8; PATH_MAX]) -> Option<usize> {
-    if ROOT_REAL_LEN != 0 && fd >= 0 && !cache_off() {
+    if ROOT_REAL_LEN != 0 && fd >= 0 && cache_on(CACHE_BIT_FDP) {
         let mut i = 0;
         while i < FDC_MAX {
             if FDC_FD[i] == fd && FDC_EPOCH[i] == FDC_GEN {
@@ -6349,7 +6383,7 @@ unsafe fn fd_real_path(fd: CInt, out: &mut [u8; PATH_MAX]) -> Option<usize> {
     while rl > 0 && out[rl - 1] == 0 {
         rl -= 1;
     }
-    if rl != 0 && rl < FDC_PATH_MAX && ROOT_REAL_LEN != 0 && fd >= 0 && !cache_off() {
+    if rl != 0 && rl < FDC_PATH_MAX && ROOT_REAL_LEN != 0 && fd >= 0 && cache_on(CACHE_BIT_FDP) {
         let at = FDC_NEXT % FDC_MAX;
         FDC_NEXT = FDC_NEXT.wrapping_add(1);
         FDC_FD[at] = fd;
