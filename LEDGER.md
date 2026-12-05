@@ -1886,10 +1886,12 @@ overlay 槽采到 page 的黑底⇒黑板，两条都真机试过。要真折射
 | 默认 exec-policy | **PASS** | 命令未手写 `--no-sandbox`，真机 cmdline 自动出现 `--no-sandbox --ozone-platform=wayland --disable-gpu` |
 | 真实 Wayland 窗口 | **PASS** | Chromium 150 进程存活，DevTools page target 存在，`adb screencap` 实际看到窗口 |
 | 本地页面 JS / 中文 | **PASS** | `file:///tmp/chromium-smoke.html` 的 JS 把 title 改为 `Chromium JS OK 中文` |
+| LinuxHub APK 固化与覆盖安装 | **PASS** | LinuxHub `c80b3894` 写入 loader `553be72a…`；APK `35013fcd…` 覆盖安装后运行时冻结清单为 `assets=husk-runtime-chromium-access-race-20261206` |
+| 安装态 Electron 回归 | **PASS** | 新 APK/loader 上 VSCode 1.149.0 编辑保存与集成终端通过；Claude Desktop 18.35363.2 真实窗口进入 `Claude for Linux` / `Get started`，日志加载 `https://claude.ai` |
 
 ### 仍未结案
 
 - 真实网络网页、登录态、多标签、renderer/network 长稳、输入法/剪贴板/文件选择器仍待验。
 - Debian Chromium 包目前只在测试容器；尚未 vendor 进 LinuxHub 初始化资产。
 - GPU 仍走 `--disable-gpu` 保底，不代表 ANGLE/硬件 GPU 已完成。
-- 修复 loader 尚未重新打进 APK 资产并跑全新初始化。
+- loader 已重新打进 APK 并完成覆盖安装回归；全新初始化尚未重跑。

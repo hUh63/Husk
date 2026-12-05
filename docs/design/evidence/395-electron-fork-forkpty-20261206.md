@@ -1,8 +1,14 @@
 # 395 · Electron 子进程与集成终端：`MADV_DONTFORK` + glibc 私有 `forkpty` 路径
 
 日期：2026-12-06（CST）。设备 PLE110 / Android / Husk guest `husk:husk`。
-应用：`com.linuxhub.myth`，当前 loader `864e84857dae18073a9b463f7385c9bf7a8a304bf5f21e796b4d6e4b94585bb4`。
-当前安装 APK：`c33f2c83fe10dcbfd586fe32811e6fd87271a731e9fd6dd6a3fd83dc59a4a1ea`。
+应用：`com.linuxhub.myth`。第 4.1–4.5 节的原始验收使用 loader
+`864e84857dae18073a9b463f7385c9bf7a8a304bf5f21e796b4d6e4b94585bb4`、APK
+`c33f2c83fe10dcbfd586fe32811e6fd87271a731e9fd6dd6a3fd83dc59a4a1ea`。
+
+第 4.9 节是在随后修复 Chromium locale fd 竞态后的新 loader
+`553be72ae841854ceefd5dff8058cc7b0cc285d4d791fba445400343703a2f31`、
+APK `35013fcd39f327a421ba6be6e9870dd55b7ed6365c6633ab61180a67f1ca882f`
+上的安装态回归。
 
 ## 1 · 现象（FACT）
 
@@ -244,3 +250,52 @@ TERMINAL_PID=5683
 - `/proc/sys/fs/inotify/max_user_watches` 在 guest 读为 EACCES，Claude/VSCode 会打非致命警告，未阻塞本轮功能。
 - Claude `main.log` 仍有 `[startup-perf] failed to save this run's window marks: EPERM`，属于体验/诊断持久化问题，未阻塞窗口与登录页。
 - Workspace Trust 首次确认是正常安全交互，不应通过产品级代码绕过；自动化测试可用官方 `--disable-workspace-trust`。
+
+
+## 4.9 · 新 loader 覆盖安装后的 Electron 回归（2026-12-06 追加）
+
+LinuxHub `c80b3894` 把 Chromium locale fd 竞态修复后的 loader `553be72a…` 写入
+APK，覆盖安装后运行时冻结清单确认为
+`assets=husk-runtime-chromium-access-race-20261206`。在同一安装态重新跑了
+VSCode 与 Claude Desktop，避免用 4.1–4.5 的旧 loader 结论代替当前状态。
+
+### VSCode 1.149.0
+
+启动命令没有显式传 `--no-sandbox`、`--ozone-platform` 或 `--disable-gpu`；实际
+cmdline 仍由 exec policy 自动补齐：
+
+```text
+--no-sandbox --in-process-gpu --password-store=basic
+--ozone-platform=wayland --disable-gpu
+--enable-features=NetworkServiceInProcess2
+```
+
+临时开发扩展执行真实编辑和终端：
+
+```text
+edit_applied=true
+edit_saved=true
+DEFAULT_EDIT_OK
+INTEGRATED_TERMINAL_OK
+TERMINAL_PID=26469
+dash
+```
+
+主日志负向检查：
+
+```text
+SIGSEGV|SIGTRAP|code 11|crashed = 0
+unrecognized option '--no-sandbox' = 0
+```
+
+### Claude Desktop 18.35363.2
+
+Claude 会拒绝 `--remote-debugging-port`，这是应用自身安全策略。去掉调试开关后
+按默认方式启动，主进程及子进程存活，日志加载 `topFrameUrl: 'https://claude.ai'`，
+真实 Wayland 窗口显示 `Claude for Linux` / `Get started`。启动拒绝计数 0。
+
+截图与完整记录：
+
+```text
+LinuxHub docs/design/evidence/396-chromium-installed-apk-20261206/
+```
