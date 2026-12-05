@@ -1685,3 +1685,119 @@ GNOME/`gio` 侧同时显示默认是正确的 —— 两边给出的答案长期
 
 **排期**：与 §26（5 倍提速 / 139 缓存分组）、P0（归属统一进 shim）**同批**，一次全新初始化 + 冷启动 3 次回归、一起出厂。
 App 侧同一笔账见 `LinuxHub-2.0/PENDING-2026-12-04.md` P3。
+
+## §44 P0 路径身份统一：dirfd、chdir、fd 复用三处根因（2026-12-05 · PLE110 真机证据）
+
+### 44.1 本轮定因
+
+1. **相对 dirfd 曾静默落宿主**：`resolve_dirfd_rel()` 旧接口用 `None` 同时表示“宿主透传”和“不知道”，调用点缺省就把相对路径原样交给内核。现已收敛为 `Guest` / `HostPass` / `Err(EACCES)`，除明确白名单树外一律拒绝，不再裸跑。
+2. **chdir 后 cwd 缓存落后一层**：`chdir("/home/qwer")` 成功后，同一进程的下一条相对 `mkdirat("child")` 仍消费旧 cwd `/home`。现于 `chdir()` / `fchdir()` 成功前后都失效路径缓存，裸 `syscall(50)` 也转进同一实现。
+3. **fd 号复用命中旧 fd→路径缓存**：内部 helper 用裸 `close` 归还 fd 后，新 `open` 复用同号目录 fd，缓存仍返回上一对象的真实路径。真机表现是把 `/tmp/husk-access-probe/dangling` 解析成 `/etc/os-release/dangling`，相对 `faccessat(..., AT_SYMLINK_NOFOLLOW)` 假失败。现每次成功 `open/openat` 发布新 fd 前按 fd 号清缓存。
+
+### 44.2 当前 loader 与门禁
+
+当前源码 loader：
+
+```text
+a73703ab8cce1b36f78db98a94665faa3eb4b57b3eae74353ef1bcefe05c3fb3
+1328640 B
+```
+
+这个 loader 保留 P0 路径身份统一，但**默认关闭 `e48863c` 那批性能缓存**
+（父目录 fd、cwd、fd→路径、挂载表节流）。显式设置 `NR_PERF_CACHE=1` 才开启，
+`NR_NOCACHE=1` 始终强制关闭。原因是这批缓存虽能带来约 5× stat，但与全新容器
+首帧 SIGSEGV(139) 强相关，具体层尚未定位；稳定性优先，提速留到 0.0.40。
+
+2026-12-05 重跑：
+
+```text
+make check                       PASS
+loader repro ubuntu-24.04        PASS (a73703ab…)
+loader repro ubuntu-26.04        PASS (384c0684…)
+version                          0.0.39
+App asset libld.so               a73703ab…  (已从 Husk 同步)
+```
+
+App 启动时会校验 loader 的完整 SHA-256（`HuskRuntime.LOADER_SHA256`），
+`HuskHardwareAssetsTest` 也会在构建期校验 APK 源资产；防止再次出现
+“版本号已更新但 APK 里还是旧 loader”。
+
+早先 `eea5facf…` 在 App 上下文真机跑过以下证据，保留作历史基线：
+
+```text
+01-functional-matrix.sh      #checks=31 fail=0
+03-containment.sh            #escapes=0
+04-path-reliability.sh       #checks=15 fail=0
+dirfd-probe                  #checks=41 fail=0
+owner-probe (uid=1001)       #checks=21 fail=0
+```
+
+当前 `79e` 在 ADB 裸上下文重跑 `dirfd-probe` 得到 `#checks=41 fail=3`，三项均依赖 App 的 scoped-storage `/sdcard` 身份；ADB shell 没有该身份，不能把这三项算产品失败，也不能代替 App 上下文验收。必须在真实 App 会话重跑到 `fail=0`。
+
+### 44.3 派生环境回归
+
+```text
+Babel       7.20.7 (@babel/core 7.20.12)
+Node        v22.11.0
+npm         10.9.0
+Claude      2.1.332 (Claude Code)
+```
+
+Babel 修复采用离线 `node-babel7` 闭包，并设置：
+
+```text
+NODE_PATH=/usr/share/nodejs:/opt/node22/lib/node_modules:/usr/lib/nodejs
+```
+
+手工编译产物由 Node 执行成功，输出 `5`。Claude 在 uid=1001、`HOME=/home/qwer`、`TMPDIR=/tmp` 下：
+
+```text
+command -v claude  → /usr/local/bin/claude
+claude --version    → 2.1.332 (Claude Code)
+claude -p hi        → Not logged in · Please run /login
+```
+
+没有再出现 `/tmp/claude-1001` 的 `EEXIST` 或紧随其后的 `ENOENT`。Claude 二进制含内联 `svc #0`，因此使用通用 `husk-agent` 兼容启动器，不引入全局 seccomp，也不做单应用特判。
+
+### 44.4 默认浏览器与桌面关联
+
+已删除 Firefox 安装脚本、桌面 profile 和产品启动路径中所有强制写入 `mimeapps.list` / `firefox.desktop` 的入口。现在只安装 Firefox 程序和它自己的 `.desktop`；默认浏览器由用户和桌面环境决定。`DesktopDefaultsTest` 覆盖了“Deb 安装器只写自己的 MIME 关联、不出现 `text/html=`”这一约束。
+
+### 44.5 当前构建状态（不发布）
+
+App 单测与 Release 构建：
+
+```text
+./gradlew :app:testDebugUnitTest :app:assembleRelease --offline
+BUILD SUCCESSFUL
+
+package      com.linuxhub.myth
+versionCode  202
+versionName  Myth-Zeus
+APK          1946693938 B
+APK sha256   0afbd7f9de76782a4ea4aaa2c0de6d808a768c6a5533dbec385cadbfee43feb
+signer       CN=Lotus AI
+cert sha256  c3e84fdc41925dfedaeea114bb9e3acea7205dae45b02428d06696d1fa90fbe4
+loader asset a73703ab8cce1b36f78db98a94665faa3eb4b57b3eae74353ef1bcefe05c3fb3
+```
+
+这个 APK 只是离线候选，不是发布资产。真机仍处于安全锁屏：
+
+```text
+isKeyguardShowing=true
+mCurrentFocus=NotificationShade
+```
+
+因此以下最终门禁仍未执行，状态为 **NOT VERIFIED / 不发布**：
+
+- 清数据后的全新初始化；
+- 冷启动 3 次、不出现退出码 1/139；
+- 真实 App 上下文 `dirfd-probe` 与 `owner-probe`；
+- Babel/node/npm 自动初始化后回归；
+- Claude `claude -p hi` 完全越过 `claude-1001`；
+- `sudo -v`；
+- 默认浏览器跨重启保持；
+- 远程 H.264 首帧在全新容器再验；
+- 正式 APK 覆盖安装与桌面替换。
+
+临时 `/sdcard/husk-dev-*`、旧 APK 和 debug 初始化钩子必须在发布前清除；主源码中的临时 dev-init 已移除。尚未 commit/push，也没有替换 Release 资产。

@@ -205,16 +205,16 @@ impl<'a> Session<'a> {
             .to_string();
         let width = parse_u32(&fields, "width")?;
         let height = parse_u32(&fields, "height")?;
-        let wanted = kv(&fields, "codec")
-            .ok_or_else(|| "OPEN missing codec".to_string())?
-            .to_string();
+        // 解码组件名由客人给，但**不强制**：同一个 Android API 在不同 SoC 上的
+        // 组件名完全不同（MTK `c2.mtk.avc.decoder`、高通 `c2.qti.avc.decoder`、
+        // AOSP `c2.android.avc.decoder`）。旧版客人驱动把 MTK 名字写死了，到了
+        // 高通机上 `AMediaCodec_createCodecByName` 直接返回 null —— 真机现象是
+        // video.sock 建得起来、capabilities 写 ready、但一帧都解不出来，整条
+        // 硬解链静默死掉。所以这里不校验名字：给名字就按名字试一次，拿不到就
+        // 退回按 MIME 让平台自己挑，并把实际选中的组件记进日志。
+        let wanted = kv(&fields, "codec").unwrap_or("").to_string();
         if mime != "video/avc" {
             return Err(format!("v1 bridge only supports video/avc, got {mime}"));
-        }
-        if wanted != "c2.mtk.avc.decoder" {
-            return Err(format!(
-                "v1 bridge requires c2.mtk.avc.decoder, got {wanted}"
-            ));
         }
         if width == 0 || height == 0 || width > 8192 || height > 8192 {
             return Err(format!("bad video size {width}x{height}"));
@@ -233,12 +233,26 @@ impl<'a> Session<'a> {
         let (ring, ring_fd) =
             MappedRing::create(layout).map_err(|e| format!("create ring: {e}"))?;
 
-        let wanted_z = CString::new(wanted.as_str()).expect("validated codec name");
-        let codec = (api.create_by_name)(wanted_z.as_ptr());
+        let mime_z_request = CString::new(mime.as_str()).map_err(|e| format!("mime: {e}"))?;
+        let mut codec = core::ptr::null_mut();
+        if !wanted.is_empty() && wanted != "auto" {
+            if let Ok(wanted_z) = CString::new(wanted.as_str()) {
+                codec = (api.create_by_name)(wanted_z.as_ptr());
+            }
+        }
+        let created_by_name = !codec.is_null();
+        // 名字拿不到（换 SoC、组件被裁掉、secure 变体）就走平台默认解码器：
+        // 这条是唯一跨 MTK / 高通 / AOSP 都成立的取法。
+        if codec.is_null() {
+            codec = (api.create_decoder)(mime_z_request.as_ptr() as *const c_char);
+        }
         if codec.is_null() {
             video_protocol::close_fd(ring_fd);
-            return Err(format!("AMediaCodec_createCodecByName({wanted}) failed"));
+            return Err(format!(
+                "no {mime} decoder (by name {wanted:?} and by MIME both failed)"
+            ));
         }
+        let actual = codec_name(api, codec);
 
         let mut cleanup_codec = true;
         let mut cleanup_started = false;
@@ -249,15 +263,17 @@ impl<'a> Session<'a> {
         let cpu_mode = files.join("video-cpu").exists();
         let fixed_mode = !cpu_mode && files.join("video-fixed").exists();
         let outcome = (|| -> Result<(), String> {
-            let actual = codec_name(api, codec);
             sequence_log(
                 files,
-                &format!("video|bridge|codec|requested={wanted}|actual={actual}"),
+                &format!(
+                    "video|bridge|codec|requested={wanted}|actual={actual}|by_name={created_by_name}"
+                ),
             );
             if actual != wanted {
-                return Err(format!(
-                    "hardware decoder mismatch: requested={wanted} actual={actual}"
-                ));
+                sequence_log(
+                    files,
+                    &format!("video|bridge|codec-substituted|requested={wanted}|actual={actual}"),
+                );
             }
 
             let image_api = ImageApi::load()?;
@@ -352,7 +368,7 @@ impl<'a> Session<'a> {
                 next_seq: 1,
                 stats: (0, 0),
                 mime,
-                codec_name: wanted,
+                codec_name: actual,
                 width,
                 height,
             },

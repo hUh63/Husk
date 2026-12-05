@@ -8,6 +8,7 @@ target/
 tools/loader/init-hook.bin
 tools/device-tests/path-probe
 tools/device-tests/dirfd-probe
+tools/device-tests/owner-probe
 tools/device-tests/fdops-kernel-probe
 
 # 本地构建产物

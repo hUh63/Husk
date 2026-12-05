@@ -20,6 +20,8 @@ extern "C" {
     fn mkdir(path: *const u8, mode: u32) -> i32;
     fn mkdirat(dirfd: i32, path: *const u8, mode: u32) -> i32;
     fn rmdir(path: *const u8) -> i32;
+    fn chdir(path: *const u8) -> i32;
+    fn fchdir(fd: i32) -> i32;
     fn unlinkat(dirfd: i32, path: *const u8, flags: i32) -> i32;
     fn fstatat(dirfd: i32, path: *const u8, st: *mut u8, flags: i32) -> i32;
     fn faccessat(dirfd: i32, path: *const u8, mode: i32, flags: i32) -> i32;
@@ -49,6 +51,8 @@ const O_RDWR: i32 = 2;
 const O_CREAT: i32 = 0o100;
 const O_TRUNC: i32 = 0o1000;
 const O_DIRECTORY: i32 = 0o40000;
+const O_NOFOLLOW: i32 = 0o100000;
+const AT_FDCWD: i32 = -100;
 const R_OK: i32 = 4;
 
 static BASE: &[u8] = b"/tmp/husk-dirfd-probe\0";
@@ -62,11 +66,18 @@ static FOLLOW_ABS_TARGET: &[u8] = b"/tmp/husk-dirfd-probe/follow-target\0";
 static RENAME_A: &[u8] = b"rename-a\0";
 static RENAME_B: &[u8] = b"rename-b\0";
 static PROC: &[u8] = b"/proc\0";
+static SDCARD: &[u8] = b"/sdcard\0";
+static DOT: &[u8] = b".\0";
+static ABS_DIR: &[u8] = b"abs-dir\0";
+static ABS_DIR_PATH: &[u8] = b"/tmp/husk-dirfd-probe/abs-dir\0";
+static CWD_CHILD: &[u8] = b"cwd-child\0";
+static ROOT_DIR: &[u8] = b"/\0";
 static PROC_DATA_ESCAPE: &[u8] =
     b"../data/data/com.linuxhub.myth.husk/files/rootfs-full/etc/os-release\0";
 static PROC_ROOT_ESCAPE: &[u8] = b"self/root/system/build.prop\0";
 static PROC_SAFE: &[u8] = b"self/status\0";
-static PROC_PRIVATE_ESCAPE: &[u8] = b"../data/data/com.linuxhub.myth.husk/files/proc-dirfd-escape\0";
+static PROC_PRIVATE_ESCAPE: &[u8] =
+    b"../data/data/com.linuxhub.myth.husk/files/proc-dirfd-escape\0";
 static ABS_PROC_ROOT_ESCAPE: &[u8] = b"/proc/self/root/system/build.prop\0";
 static ABS_PROC_DOTDOT_ESCAPE: &[u8] = b"/proc/../system/build.prop\0";
 const AT_SYMLINK_FOLLOW: i32 = 0x400;
@@ -136,6 +147,38 @@ pub unsafe extern "C" fn _start() -> ! {
     let dfd = open(BASE.as_ptr(), O_RDONLY | O_DIRECTORY, 0);
     check(b"open-dirfd", (dfd >= 0) as i64, 1, &mut failures);
 
+    // chdir resolution itself must not leave the cwd cache pointing at the
+    // parent. Before the invalidation fix, `chdir(BASE); mkdir("cwd-child")`
+    // created /tmp/cwd-child while reporting success.
+    check(b"chdir-base", chdir(BASE.as_ptr()) as i64, 0, &mut failures);
+    check(
+        b"mkdir-after-chdir",
+        mkdir(CWD_CHILD.as_ptr(), 0o700) as i64,
+        0,
+        &mut failures,
+    );
+    let cwd_child = open(CWD_CHILD.as_ptr(), O_RDONLY | O_DIRECTORY, 0);
+    check(
+        b"open-after-chdir",
+        (cwd_child >= 0) as i64,
+        1,
+        &mut failures,
+    );
+    if cwd_child >= 0 {
+        let _ = close(cwd_child);
+    }
+    let root = open(ROOT_DIR.as_ptr(), O_RDONLY | O_DIRECTORY, 0);
+    check(
+        b"open-root-after-chdir",
+        (root >= 0) as i64,
+        1,
+        &mut failures,
+    );
+    if root >= 0 {
+        check(b"fchdir-root", fchdir(root) as i64, 0, &mut failures);
+        let _ = close(root);
+    }
+
     let file = openat(dfd, FILE.as_ptr(), O_RDWR | O_CREAT | O_TRUNC, 0o644);
     check(
         b"openat-relative-file",
@@ -150,6 +193,37 @@ pub unsafe extern "C" fn _start() -> ! {
     check(
         b"fstatat-relative-file",
         fstatat(dfd, FILE.as_ptr(), st.as_mut_ptr(), 0) as i64,
+        0,
+        &mut failures,
+    );
+
+    // Bun/Claude creates its per-uid temp dir through a directory fd, then
+    // reopens the same absolute path with O_NOFOLLOW|O_DIRECTORY. Both views
+    // must name the same guest inode.
+    check(
+        b"mkdirat-absolute-reopen-dir",
+        mkdirat(dfd, ABS_DIR.as_ptr(), 0o700) as i64,
+        0,
+        &mut failures,
+    );
+    let abs_dir_fd = openat(
+        AT_FDCWD,
+        ABS_DIR_PATH.as_ptr(),
+        O_RDONLY | O_NOFOLLOW | O_DIRECTORY,
+        0,
+    );
+    check(
+        b"openat-absolute-after-dirfd-mkdir",
+        (abs_dir_fd >= 0) as i64,
+        1,
+        &mut failures,
+    );
+    if abs_dir_fd >= 0 {
+        let _ = close(abs_dir_fd);
+    }
+    check(
+        b"unlinkat-absolute-reopen-dir",
+        unlinkat(AT_FDCWD, ABS_DIR_PATH.as_ptr(), 0x200) as i64,
         0,
         &mut failures,
     );
@@ -314,6 +388,26 @@ pub unsafe extern "C" fn _start() -> ! {
         &mut failures,
     );
 
+    // Shared storage is deliberately a host tree. A dirfd opened there must be
+    // usable with relative children too; otherwise TMPDIR=/sdcard/... breaks
+    // as soon as a program switches from open(path) to openat(dirfd, "child").
+    let sfd = open(SDCARD.as_ptr(), O_RDONLY | O_DIRECTORY, 0);
+    check(b"open-sdcard-dirfd", (sfd >= 0) as i64, 1, &mut failures);
+    let sod = openat(sfd, DOT.as_ptr(), O_RDONLY | O_DIRECTORY, 0);
+    check(b"openat-sdcard-dot", (sod >= 0) as i64, 1, &mut failures);
+    if sod >= 0 {
+        let _ = close(sod);
+    }
+    check(
+        b"fstatat-sdcard-dot",
+        fstatat(sfd, DOT.as_ptr(), st.as_mut_ptr(), 0) as i64,
+        0,
+        &mut failures,
+    );
+    if sfd >= 0 {
+        let _ = close(sfd);
+    }
+
     // Passthrough dirfds are a separate namespace surface. /proc must keep
     // working for normal queries, but it must not become a route to the host
     // filesystem through ".." or procfs root/cwd magic links.
@@ -395,9 +489,10 @@ pub unsafe extern "C" fn _start() -> ! {
     let _ = unlinkat(dfd, FOLLOW_TARGET.as_ptr(), 0);
     let _ = unlinkat(dfd, RENAME_A.as_ptr(), 0);
     let _ = unlinkat(dfd, RENAME_B.as_ptr(), 0);
+    let _ = unlinkat(dfd, CWD_CHILD.as_ptr(), 0x200);
     let _ = close(dfd);
     let _ = rmdir(BASE.as_ptr());
-    out(b"#checks=31 fail=");
+    out(b"#checks=41 fail=");
     num(failures as i64);
     out(b"\n");
     core::arch::asm!("mov x8, #94", "svc #0", in("x0") failures as usize, options(noreturn));

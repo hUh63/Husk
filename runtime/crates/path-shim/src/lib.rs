@@ -2543,15 +2543,15 @@ static MNT_REFRESH: AtomicU8 = AtomicU8::new(2);
 // stat 的路径毫无关系。
 //
 // 挂载只会由我们自己的 mount()/umount() 或外部会话进程改动，用户能感知的
-// 延迟以百毫秒计，所以改成「每 N 次解析重读一次」，默认 128；我们自己的
-// mount/umount 直接让表失效，立即生效。NR_MNT_EVERY=1 恢复旧行为。
+// 延迟以百毫秒计。性能缓存默认关闭时这里也必须每次刷新；只有显式打开
+// NR_PERF_CACHE=1 后，才用 NR_MNT_EVERY 做每 N 次重读的性能实验。
 static MNT_EVERY: AtomicU32 = AtomicU32::new(0);
 static MNT_LOOKUPS: AtomicU32 = AtomicU32::new(0);
 
 unsafe fn mnt_every() -> u32 {
     match MNT_EVERY.load(Ordering::Relaxed) {
         0 => {
-            let mut v = 128u32;
+            let mut v = if cache_off() { 1u32 } else { 128u32 };
             if let Some(b) = env_lookup(b"NR_MNT_EVERY") {
                 let mut acc = 0u32;
                 let mut ok = !b.is_empty();
@@ -5056,58 +5056,63 @@ unsafe fn openat_inner(dirfd: CInt, path: *const CChar, flags: CInt, mode: CInt)
             dbg(&[b"  name=", bytes(path), b"\n"]);
         }
         let rfd = rootfd();
-        if rfd >= 0 {
-            let mut gp = [0u8; PATH_MAX];
-            match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
-                Ok(Some(n)) => {
-                    // Once a caller has opened `/sys/class/iio` (or `/sys/
-                    // bus/iio`) as a directory, glibc switches to `openat(fd,
-                    // "iio:deviceN/...")`.  Absolute-path mapping alone is not
-                    // enough here: the kernel would apply the relative name to
-                    // the app-private symlink and fail on the missing shadow
-                    // path.  Route the resolved guest path through the same
-                    // canonical IIO/V4L2 facades before the generic resolver.
-                    let mut facade = [0u8; PATH_MAX];
-                    if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
-                        return ret_or_errno(syscall4(
-                            SYS_OPENAT,
-                            AT_FDCWD as usize,
-                            facade.as_ptr() as usize,
-                            flags as usize,
-                            mode as usize,
-                        ));
-                    }
-                    if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
-                        return ret_or_errno(syscall4(
-                            SYS_OPENAT,
-                            AT_FDCWD as usize,
-                            facade.as_ptr() as usize,
-                            flags as usize,
-                            mode as usize,
-                        ));
-                    }
-                    // Descriptors are the ordinary way round a check that only
-                    // reads the caller's string: open("/mnt/ro") once, then
-                    // openat(fd, "f", O_WRONLY) resolves to the tmpfs source.
-                    if flags & O_WRITEISH != 0 && ro_gp(&gp[..n]) {
-                        return set_errno(30);
-                    }
-                    return match rc::resolve_open(rfd, &gp[..n], flags, mode) {
-                        Ok(fd) => fd,
-                        Err(e) => set_errno(e),
-                    };
+        let mut gp = [0u8; PATH_MAX];
+        match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
+            Ok(DirfdRel::Guest(n)) => {
+                if rfd < 0 {
+                    return set_errno(13);
                 }
-                Ok(None) => {}
-                Err(e) => return set_errno(e),
+                // Once a caller has opened `/sys/class/iio` (or `/sys/
+                // bus/iio`) as a directory, glibc switches to `openat(fd,
+                // "iio:deviceN/...")`.  Absolute-path mapping alone is not
+                // enough here: the kernel would apply the relative name to
+                // the app-private symlink and fail on the missing shadow
+                // path.  Route the resolved guest path through the same
+                // canonical IIO/V4L2 facades before the generic resolver.
+                let mut facade = [0u8; PATH_MAX];
+                if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
+                    return ret_or_errno(syscall4(
+                        SYS_OPENAT,
+                        AT_FDCWD as usize,
+                        facade.as_ptr() as usize,
+                        flags as usize,
+                        mode as usize,
+                    ));
+                }
+                if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
+                    return ret_or_errno(syscall4(
+                        SYS_OPENAT,
+                        AT_FDCWD as usize,
+                        facade.as_ptr() as usize,
+                        flags as usize,
+                        mode as usize,
+                    ));
+                }
+                // Descriptors are the ordinary way round a check that only
+                // reads the caller's string: open("/mnt/ro") once, then
+                // openat(fd, "f", O_WRONLY) resolves to the tmpfs source.
+                if flags & O_WRITEISH != 0 && ro_gp(&gp[..n]) {
+                    return set_errno(30);
+                }
+                return match rc::resolve_open(rfd, &gp[..n], flags, mode) {
+                    Ok(fd) => fd,
+                    Err(e) => set_errno(e),
+                };
             }
+            Ok(DirfdRel::HostPass) => {
+                return ret_or_errno(syscall4(
+                    SYS_OPENAT,
+                    dirfd as usize,
+                    path as usize,
+                    flags as usize,
+                    mode as usize,
+                ));
+            }
+            Err(e) => return set_errno(e),
         }
-        return ret_or_errno(syscall4(
-            SYS_OPENAT,
-            dirfd as usize,
-            path as usize,
-            flags as usize,
-            mode as usize,
-        ));
+    }
+    if rootfd() < 0 {
+        return set_errno(13);
     }
     if dirfd == AT_FDCWD || absolute {
         let rfd = rootfd();
@@ -5347,8 +5352,15 @@ pub unsafe extern "C" fn openat(dirfd: CInt, path: *const CChar, flags: CInt, mo
             rc::close(pinned);
         }
     }
-    if r >= 0 && fresh {
-        own_note_fd(r);
+    if r >= 0 {
+        // File descriptors are immediately reused after close. Internal libc
+        // and shim helpers close through raw syscalls, so an old fd->path
+        // cache entry can otherwise be attached to a completely different
+        // directory. Drop by number before publishing every new descriptor.
+        fd_cache_drop(r);
+        if fresh {
+            own_note_fd(r);
+        }
     }
     if r >= 0 && flags & 0o20000000 != 0 {
         // O_TMPFILE: an unnamed inode, created by definition.
@@ -5504,7 +5516,7 @@ unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt 
                         flags as usize,
                     ));
                     if r == 0 {
-                        own_patch_stat(st);
+                        own_patch_stat_path(st, &gp[..n]);
                     }
                     return r;
                 }
@@ -5519,7 +5531,7 @@ unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt 
                             flags as usize,
                         ));
                         if r == 0 {
-                            own_patch_stat(st);
+                            own_patch_stat_path(st, &gp[..n]);
                             // 留着父目录 fd，下一次同一目录的 stat 走上面的快路。
                             let keep = syscall4(SYS_FCNTL, pfd as usize, F_DUPFD_CLOEXEC, 0, 0);
                             if keep >= 0 {
@@ -5535,11 +5547,14 @@ unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt 
         }
         return match rc::resolve_fstat(rfd, &gp[..n], st, flags) {
             Ok(()) => {
-                own_patch_stat(st);
+                own_patch_stat_path(st, &gp[..n]);
                 0
             }
             Err(e) => set_errno(e),
         };
+    }
+    if rfd < 0 {
+        return set_errno(13);
     }
     let mut gp = [0u8; PATH_MAX];
     if abs_guest(path, &mut gp).is_none() {
@@ -5644,48 +5659,50 @@ pub unsafe extern "C" fn fstatat(
         return stat_like(path, st, flags);
     }
     let rfd = rootfd();
-    if rfd >= 0 {
-        let mut gp = [0u8; PATH_MAX];
-        match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
-            Ok(Some(n)) => {
-                let mut facade = [0u8; PATH_MAX];
-                if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
-                    return ret_or_errno(syscall4(
-                        SYS_NEWFSTATAT,
-                        AT_FDCWD as usize,
-                        facade.as_ptr() as usize,
-                        st as usize,
-                        flags as usize,
-                    ));
-                }
-                if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
-                    return ret_or_errno(syscall4(
-                        SYS_NEWFSTATAT,
-                        AT_FDCWD as usize,
-                        facade.as_ptr() as usize,
-                        st as usize,
-                        flags as usize,
-                    ));
-                }
-                return match rc::resolve_fstat(rfd, &gp[..n], st, flags) {
-                    Ok(()) => {
-                        own_patch_stat(st);
-                        0
-                    }
-                    Err(e) => set_errno(e),
-                };
+    let mut gp = [0u8; PATH_MAX];
+    match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
+        Ok(DirfdRel::Guest(n)) => {
+            if rfd < 0 {
+                return set_errno(13);
             }
-            Ok(None) => {}
-            Err(e) => return set_errno(e),
+            let mut facade = [0u8; PATH_MAX];
+            if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
+                return ret_or_errno(syscall4(
+                    SYS_NEWFSTATAT,
+                    AT_FDCWD as usize,
+                    facade.as_ptr() as usize,
+                    st as usize,
+                    flags as usize,
+                ));
+            }
+            if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
+                return ret_or_errno(syscall4(
+                    SYS_NEWFSTATAT,
+                    AT_FDCWD as usize,
+                    facade.as_ptr() as usize,
+                    st as usize,
+                    flags as usize,
+                ));
+            }
+            return match rc::resolve_fstat(rfd, &gp[..n], st, flags) {
+                Ok(()) => {
+                    own_patch_stat_path(st, &gp[..n]);
+                    0
+                }
+                Err(e) => set_errno(e),
+            };
         }
+        Ok(DirfdRel::HostPass) => {
+            return ret_or_errno(syscall4(
+                SYS_NEWFSTATAT,
+                dirfd as usize,
+                path as usize,
+                st as usize,
+                flags as usize,
+            ));
+        }
+        Err(e) => return set_errno(e),
     }
-    ret_or_errno(syscall4(
-        SYS_NEWFSTATAT,
-        dirfd as usize,
-        path as usize,
-        st as usize,
-        flags as usize,
-    ))
 }
 
 const R_OK: CInt = 4;
@@ -5782,7 +5799,9 @@ unsafe fn fake_access_parents(rootfd: CInt, final_fd: CInt) -> Result<(), CInt> 
         if r < 0 {
             return Err(*__errno_location());
         }
-        own_patch_stat(st.as_mut_ptr());
+        // `prefix` is the real host path; ownership records are keyed by the
+        // guest-visible path. Strip the canonical root prefix before patching.
+        own_patch_stat_path(st.as_mut_ptr(), &real[root_len..n]);
         if rd4u(st.as_ptr().add(16)) & S_IFMT != S_IFDIR {
             return Err(20); // ENOTDIR
         }
@@ -5807,7 +5826,7 @@ unsafe fn fake_access_path(rootfd: CInt, path: &[u8], mode: CInt, flags: CInt) -
         rc::close(fd);
         return Err(e);
     }
-    own_patch_stat(st.as_mut_ptr());
+    own_patch_stat_path(st.as_mut_ptr(), path);
     let result = fake_access_parents(rootfd, fd).and_then(|()| fake_access_mode(mode, st.as_ptr()));
     rc::close(fd);
     result
@@ -5840,7 +5859,7 @@ unsafe fn access_inner(path: *const CChar, mode: CInt) -> CInt {
             if r < 0 {
                 return ret_or_errno(r);
             }
-            own_patch_stat(st.as_mut_ptr());
+            own_patch_stat_path(st.as_mut_ptr(), &gp[..n]);
             return match fake_access_mode(mode, st.as_ptr()) {
                 Ok(()) => 0,
                 Err(e) => set_errno(e),
@@ -5858,7 +5877,7 @@ unsafe fn access_inner(path: *const CChar, mode: CInt) -> CInt {
             if r < 0 {
                 return ret_or_errno(r);
             }
-            own_patch_stat(st.as_mut_ptr());
+            own_patch_stat_path(st.as_mut_ptr(), &gp[..n]);
             return match fake_access_mode(mode, st.as_ptr()) {
                 Ok(()) => 0,
                 Err(e) => set_errno(e),
@@ -5882,6 +5901,9 @@ unsafe fn access_inner(path: *const CChar, mode: CInt) -> CInt {
             Ok(()) => 0,
             Err(e) => set_errno(e),
         };
+    }
+    if rfd < 0 {
+        return set_errno(13);
     }
     let mut gp = [0u8; PATH_MAX];
     if abs_guest(path, &mut gp).is_none() {
@@ -5932,7 +5954,7 @@ unsafe fn ro_refuse_at(dirfd: CInt, path: *const CChar) -> bool {
         }
     } else {
         match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
-            Ok(Some(n)) => ro_gp(&gp[..n]),
+            Ok(DirfdRel::Guest(n)) => ro_gp(&gp[..n]),
             _ => false,
         }
     };
@@ -5955,14 +5977,16 @@ where
         return set_errno(14);
     }
     let mut gp = [0u8; PATH_MAX];
+    let rfd = rootfd();
     let n = if dirfd != AT_FDCWD && *path != b'/' as CChar {
-        let rfd = rootfd();
-        if rfd < 0 {
-            return ret_or_errno(f(dirfd, path));
-        }
         match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
-            Ok(Some(n)) => n,
-            Ok(None) => return ret_or_errno(f(dirfd, path)),
+            Ok(DirfdRel::Guest(n)) => {
+                if rfd < 0 {
+                    return set_errno(13);
+                }
+                n
+            }
+            Ok(DirfdRel::HostPass) => return ret_or_errno(f(dirfd, path)),
             Err(e) => return set_errno(e),
         }
     } else {
@@ -5971,6 +5995,9 @@ where
             None => return set_errno(36),
         }
     };
+    if rfd < 0 {
+        return set_errno(13);
+    }
     // Every operation that goes through here modifies the tree (mkdir, unlink,
     // rmdir, mknod, symlink): a read-only emulated mount must refuse with EROFS.
     // The caller's string is checked when it is absolute; `gp` covers the
@@ -5978,11 +6005,14 @@ where
     if path_is_ro(path) || ro_gp(&gp[..n]) {
         return set_errno(30);
     }
-    let rfd = rootfd();
     let mut nb = [0u8; 260];
     let mut raw = [0u8; PATH_MAX];
     let mut own = false;
-    let (fd, p): (CInt, *const CChar) = if rfd >= 0 && !passthrough(&gp[..n]) {
+    let debug_home = verbose_on() && (gp[..n].starts_with(b"/home/") || gp[..n] == b"/home"[..]);
+    if debug_home {
+        dbg(&[b"PATHOP guest=", &gp[..n], b"\n"]);
+    }
+    let (fd, p): (CInt, *const CChar) = if !passthrough(&gp[..n]) {
         let mut name = [0u8; 256];
         let parent = if follow {
             rc::resolve_parent_follow(rfd, &gp[..n], &mut name)
@@ -5998,6 +6028,18 @@ where
             }
         };
         let nl = name.iter().position(|c| *c == 0).unwrap_or(0);
+        if debug_home {
+            let mut real = [0u8; PATH_MAX];
+            if let Some(rn) = fd_real_path(parent, &mut real) {
+                dbg(&[
+                    b"PATHOP parentfd=",
+                    &real[..rn],
+                    b" name=",
+                    &name[..nl],
+                    b"\n",
+                ]);
+            }
+        }
         nb[..nl].copy_from_slice(&name[..nl]);
         nb[nl] = 0;
         own = true;
@@ -6028,15 +6070,13 @@ unsafe fn target_fd(dirfd: CInt, path: *const CChar, follow: bool) -> Result<CIn
     let flags = O_PATH | O_CLOEXEC | if follow { 0 } else { O_NOFOLLOW };
     if dirfd != AT_FDCWD && *path != b'/' as CChar {
         let rfd = rootfd();
-        if rfd >= 0 {
-            let mut gp = [0u8; PATH_MAX];
-            match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
-                Ok(Some(n)) => return rc::resolve_final(rfd, &gp[..n], follow),
-                Ok(None) => return rc::openat(dirfd, bytes(path), flags, 0),
-                Err(e) => return Err(e),
-            }
+        let mut gp = [0u8; PATH_MAX];
+        match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
+            Ok(DirfdRel::Guest(n)) if rfd >= 0 => return rc::resolve_final(rfd, &gp[..n], follow),
+            Ok(DirfdRel::Guest(_)) => return Err(13),
+            Ok(DirfdRel::HostPass) => return rc::openat(dirfd, bytes(path), flags, 0),
+            Err(e) => return Err(e),
         }
-        return rc::openat(dirfd, bytes(path), flags, 0);
     }
 
     let rfd = rootfd();
@@ -6045,8 +6085,11 @@ unsafe fn target_fd(dirfd: CInt, path: *const CChar, follow: bool) -> Result<CIn
         Some(n) => n,
         None => return Err(36),
     };
-    if rfd < 0 || passthrough(&gp[..n]) {
+    if passthrough(&gp[..n]) {
         return rc::openat(AT_FDCWD, &gp[..n], flags, 0);
+    }
+    if rfd < 0 {
+        return Err(13);
     }
     rc::resolve_final(rfd, &gp[..n], follow)
 }
@@ -6123,12 +6166,20 @@ static mut CWD_CACHE_LEN: usize = 0;
 
 static CACHE_OFF: AtomicU8 = AtomicU8::new(0);
 
-/// `NR_NOCACHE=1` 关掉这两层缓存：同一条命令在开/关之间来回跑，
-/// 才算得出缓存的真实收益，不用换二进制。
+/// 性能缓存（父目录 fd、cwd、fd→路径、挂载表节流）默认关闭。
+///
+/// 这批缓存曾与全新容器首帧 SIGSEGV(139) 强相关，但尚未定位到具体哪一层；
+/// P0 先保证路径身份统一和桌面稳定，0.0.40 再用 `NR_PERF_CACHE=1` 按层做
+/// 真机实验。`NR_NOCACHE=1` 仍保留为强制关闭开关，优先级最高。
 unsafe fn cache_off() -> bool {
     match CACHE_OFF.load(Ordering::Relaxed) {
         0 => {
-            let off = env_lookup(b"NR_NOCACHE").is_some();
+            let forced_off = env_lookup(b"NR_NOCACHE").is_some();
+            let enabled = matches!(
+                env_lookup(b"NR_PERF_CACHE"),
+                Some(v) if v == b"1" || v == b"on" || v == b"yes"
+            );
+            let off = forced_off || !enabled;
             CACHE_OFF.store(if off { 2 } else { 1 }, Ordering::Relaxed);
             off
         }
@@ -6248,10 +6299,9 @@ unsafe fn fd_real_path(fd: CInt, out: &mut [u8; PATH_MAX]) -> Option<usize> {
     (rl != 0).then_some(rl)
 }
 
-/// A relative path from a host descriptor is only safe inside the three
-/// deliberately passed-through trees. Refuse to let `/proc`, `/dev`, or `/sys`
-/// descriptors become a namespace escape via `..` or proc magic links such as
-/// `self/root` and `self/cwd`.
+/// A relative path from a host descriptor is only safe inside the explicitly
+/// passed-through trees. Refuse to let `/proc`, `/dev`, `/sys`, or shared
+/// storage descriptors become a namespace escape via `..` or proc magic links.
 unsafe fn host_dirfd_safe(dirfd: CInt, rel: &[u8]) -> Option<usize> {
     if rel.is_empty() || rel.len() >= PATH_MAX {
         return None;
@@ -6259,7 +6309,9 @@ unsafe fn host_dirfd_safe(dirfd: CInt, rel: &[u8]) -> Option<usize> {
     let mut real = [0u8; PATH_MAX];
     let rn = fd_real_path(dirfd, &mut real)?;
     let mut root_len = 0usize;
+    let mut recognized = false;
     let mut is_proc = false;
+    let mut is_dev = false;
     for root in [b"/proc".as_ref(), b"/dev".as_ref(), b"/sys".as_ref()] {
         if rn >= root.len()
             && &real[..root.len()] == root
@@ -6267,14 +6319,37 @@ unsafe fn host_dirfd_safe(dirfd: CInt, rel: &[u8]) -> Option<usize> {
         {
             root_len = root.len();
             is_proc = root == b"/proc".as_ref();
+            is_dev = root == b"/dev".as_ref();
+            recognized = true;
             break;
         }
     }
-    if root_len == 0 {
+    if !recognized && shared_storage(&real[..rn]) {
+        // `/sdcard` and `/storage` are real host paths by design. The shared
+        // storage tree is the one host namespace the guest is explicitly meant
+        // to use, so a dirfd opened there must accept relative children too.
+        recognized = true;
+        root_len = if real.starts_with(b"/sdcard") {
+            b"/sdcard".len()
+        } else {
+            b"/storage".len()
+        };
+    }
+    if !recognized {
         return None;
     }
     for c in rel.split(|x| *x == b'/') {
-        if c == b".." || (is_proc && (c == b"root" || c == b"cwd")) {
+        if c == b".." {
+            return None;
+        }
+        // These are symlinks whose targets are chosen by the kernel and can
+        // escape the passed-through root. Absolute paths to /proc/self/fd are
+        // handled by the normal shim resolver; relative traversal through the
+        // same name is an easy namespace escape.
+        if is_proc && matches!(c, b"root" | b"cwd" | b"exe" | b"fd" | b"map_files") {
+            return None;
+        }
+        if is_dev && matches!(c, b"fd" | b"stdin" | b"stdout" | b"stderr") {
             return None;
         }
     }
@@ -6297,16 +6372,21 @@ unsafe fn fd_visible_path(fd: CInt) -> bool {
     pseudo_path(&real[..rn]) && passthrough(&real[..rn])
 }
 
+enum DirfdRel {
+    Guest(usize),
+    HostPass,
+}
+
 /// Resolve a non-absolute path relative to a real directory fd.
-/// `Ok(Some(n))` means `out[..n]` is a guest-absolute path and the caller must
-/// use the guest-root resolver. `Ok(None)` means the fd is one of the explicit
-/// host passthrough trees and the relative path was lexically checked. Any
-/// other fd is denied: an inherited host fd must not become a namespace hole.
+/// `Guest(n)` means `out[..n]` is a guest-absolute path and the caller must use
+/// the guest-root resolver. `HostPass` is only returned for the explicit host
+/// trees above and means the relative path was lexically checked. Any other fd
+/// is denied: an inherited host fd must not become a namespace hole.
 unsafe fn resolve_dirfd_rel(
     dirfd: CInt,
     rel: &[u8],
     out: &mut [u8; PATH_MAX],
-) -> Result<Option<usize>, CInt> {
+) -> Result<DirfdRel, CInt> {
     if rel.is_empty() {
         return Err(2);
     }
@@ -6314,10 +6394,10 @@ unsafe fn resolve_dirfd_rel(
         return Err(36);
     }
     if let Some(n) = dirfd_guest_path(dirfd, rel, out) {
-        return Ok(Some(n));
+        return Ok(DirfdRel::Guest(n));
     }
     if host_dirfd_safe(dirfd, rel).is_some() {
-        return Ok(None);
+        return Ok(DirfdRel::HostPass);
     }
     Err(13)
 }
@@ -6517,29 +6597,27 @@ unsafe fn one_side(
     gpo: &mut [u8; PATH_MAX],
 ) -> Result<(CInt, *const CChar, bool, usize), CInt> {
     if dirfd != AT_FDCWD && *path != b'/' as CChar {
-        if rfd >= 0 {
-            let mut gp = [0u8; PATH_MAX];
-            match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
-                Ok(Some(n)) => {
-                    gpo[..n].copy_from_slice(&gp[..n]);
-                    let mut name = [0u8; 256];
-                    let parent = if follow {
-                        rc::resolve_parent_follow(rfd, &gp[..n], &mut name)
-                    } else {
-                        rc::resolve_parent(rfd, &gp[..n], &mut name)
-                    }?;
-                    let nl = name.iter().position(|c| *c == 0).unwrap_or(0);
-                    nb[..nl].copy_from_slice(&name[..nl]);
-                    nb[nl] = 0;
-                    return Ok((parent, nb.as_ptr() as *const CChar, true, n));
+        let mut gp = [0u8; PATH_MAX];
+        match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
+            Ok(DirfdRel::Guest(n)) => {
+                if rfd < 0 {
+                    return Err(13);
                 }
-                Ok(None) => {}
-                Err(e) => return Err(e),
+                gpo[..n].copy_from_slice(&gp[..n]);
+                let mut name = [0u8; 256];
+                let parent = if follow {
+                    rc::resolve_parent_follow(rfd, &gp[..n], &mut name)
+                } else {
+                    rc::resolve_parent(rfd, &gp[..n], &mut name)
+                }?;
+                let nl = name.iter().position(|c| *c == 0).unwrap_or(0);
+                nb[..nl].copy_from_slice(&name[..nl]);
+                nb[nl] = 0;
+                return Ok((parent, nb.as_ptr() as *const CChar, true, n));
             }
+            Ok(DirfdRel::HostPass) => return Ok((dirfd, path, false, 0)),
+            Err(e) => return Err(e),
         }
-        // A descriptor outside the guest root: the kernel's own view is the
-        // answer and no emulated mount can apply.
-        return Ok((dirfd, path, false, 0));
     }
     let mut gp = [0u8; PATH_MAX];
     let n = match abs_guest(path, &mut gp) {
@@ -6547,10 +6625,13 @@ unsafe fn one_side(
         None => return Err(36),
     };
     gpo[..n].copy_from_slice(&gp[..n]);
-    if rfd < 0 || passthrough(&gp[..n]) {
+    if passthrough(&gp[..n]) {
         raw[..n].copy_from_slice(&gp[..n]);
         raw[n] = 0;
         return Ok((AT_FDCWD, raw.as_ptr() as *const CChar, false, n));
+    }
+    if rfd < 0 {
+        return Err(13);
     }
     let mut name = [0u8; 256];
     let parent = if follow {
@@ -6628,6 +6709,7 @@ pub unsafe extern "C" fn mkdir(path: *const CChar, mode: CInt) -> CInt {
         syscall4(SYS_MKDIRAT, fd as usize, p as usize, mode as usize, 0)
     });
     if r == 0 {
+        paths_invalidate();
         own_note_path(AT_FDCWD, path);
     }
     r
@@ -6646,6 +6728,7 @@ pub unsafe extern "C" fn mkdirat(dirfd: CInt, path: *const CChar, mode: CInt) ->
         syscall4(SYS_MKDIRAT, fd as usize, p as usize, mode as usize, 0)
     });
     if r == 0 {
+        paths_invalidate();
         own_note_path(dirfd, path);
     }
     r
@@ -7639,11 +7722,11 @@ unsafe fn own_append(dev: u64, ino: u64, uid: u32, gid: u32) {
     OWN_APPENDED += at;
 }
 
-/// Who does this inode belong to, inside? Defaults to 0:0 - the whole point is
-/// that root owns what nobody bothered to claim.
-unsafe fn own_lookup(dev: u64, ino: u64) -> (u32, u32) {
+/// Explicit ownership recorded when a process created or changed an inode.
+/// `None` means no record exists, not that the recorded owner is root.
+unsafe fn own_lookup_record(dev: u64, ino: u64) -> Option<(u32, u32)> {
     if ino == 0 {
-        return (0, 0);
+        return None;
     }
     if OWN_STATE.load(Ordering::Acquire) != 2 {
         own_ensure();
@@ -7652,12 +7735,76 @@ unsafe fn own_lookup(dev: u64, ino: u64) -> (u32, u32) {
     let r = match own_slot(dev, ino) {
         (Some(i), true) => {
             let s = &*OWN_TAB.add(i);
-            (s.uid, s.gid)
+            Some((s.uid, s.gid))
         }
-        _ => (0, 0),
+        _ => None,
     };
     own_unlock();
     r
+}
+
+/// Who does this inode belong to, inside? Defaults to 0:0 - the whole point is
+/// that root owns what nobody bothered to claim.
+unsafe fn own_lookup(dev: u64, ino: u64) -> (u32, u32) {
+    own_lookup_record(dev, ino).unwrap_or((0, 0))
+}
+
+/// Default ownership for the writable guest trees. A container's non-root
+/// user owns its home, `/tmp`, and its per-user runtime tree even when those
+/// directories were materialised by the root-side bootstrap.
+unsafe fn own_path_default(path: &[u8]) -> Option<(u32, u32)> {
+    let (uid, gid) = fake_id();
+    if uid == 0 {
+        return None;
+    }
+    let under = |prefix: &[u8]| {
+        path == prefix
+            || (path.len() > prefix.len()
+                && &path[..prefix.len()] == prefix
+                && path[prefix.len()] == b'/')
+    };
+    if under(b"/tmp")
+        || (path.len() > b"/home/".len()
+            && &path[..b"/home/".len()] == b"/home/"
+            && path[b"/home/".len()] != b'/')
+        || (path.len() > b"/run/user/".len() && &path[..b"/run/user/".len()] == b"/run/user/")
+    {
+        return Some((uid, gid));
+    }
+    None
+}
+
+unsafe fn own_lookup_path(dev: u64, ino: u64, path: &[u8]) -> (u32, u32) {
+    // Explicit chown/chmod-created records win. The path default is only a
+    // fallback for bootstrap-created inodes that have no record yet.
+    own_lookup_record(dev, ino)
+        .or_else(|| own_path_default(path))
+        .unwrap_or((0, 0))
+}
+
+/// Reconstruct the guest path for an already-open descriptor. This is used by
+/// fstat()/fstat64(), which have no pathname argument but must still agree with
+/// stat() about ownership.
+unsafe fn fd_guest_path(fd: CInt, out: &mut [u8; PATH_MAX]) -> Option<usize> {
+    let mut real = [0u8; PATH_MAX];
+    let rn = fd_real_path(fd, &mut real)?;
+    let root = guest_root();
+    if root.len() <= 1 || rn < root.len() || &real[..root.len()] != root {
+        return None;
+    }
+    if rn == root.len() {
+        out[0] = b'/';
+        return Some(1);
+    }
+    if real[root.len()] != b'/' {
+        return None;
+    }
+    let n = rn - root.len();
+    if n >= PATH_MAX {
+        return None;
+    }
+    out[..n].copy_from_slice(&real[root.len()..rn]);
+    Some(n)
 }
 
 /// Record an owner. Not a no-op even for 0:0: an inode can be reused after its
@@ -7699,6 +7846,27 @@ unsafe fn own_patch_stat(st: *mut u8) {
     wr4(st.add(28), gid);
 }
 
+unsafe fn own_patch_stat_path(st: *mut u8, path: &[u8]) {
+    if !owners_on() {
+        return;
+    }
+    let dev = rd8u(st);
+    if !own_fictional(dev) {
+        return;
+    }
+    let (uid, gid) = own_lookup_path(dev, rd8u(st.add(8)), path);
+    wr4(st.add(24), uid);
+    wr4(st.add(28), gid);
+}
+
+unsafe fn own_patch_stat_fd(st: *mut u8, fd: CInt) {
+    let mut gp = [0u8; PATH_MAX];
+    match fd_guest_path(fd, &mut gp) {
+        Some(n) => own_patch_stat_path(st, &gp[..n]),
+        None => own_patch_stat(st),
+    }
+}
+
 unsafe fn own_patch_statx(buf: *mut u8) {
     if !owners_on() {
         return;
@@ -7710,6 +7878,27 @@ unsafe fn own_patch_statx(buf: *mut u8) {
     let (uid, gid) = own_lookup(dev, rd8u(buf.add(32)));
     wr4(buf.add(20), uid);
     wr4(buf.add(24), gid);
+}
+
+unsafe fn own_patch_statx_path(buf: *mut u8, path: &[u8]) {
+    if !owners_on() {
+        return;
+    }
+    let dev = own_dev_pack(rd4u(buf.add(136)), rd4u(buf.add(140)));
+    if !own_fictional(dev) {
+        return;
+    }
+    let (uid, gid) = own_lookup_path(dev, rd8u(buf.add(32)), path);
+    wr4(buf.add(20), uid);
+    wr4(buf.add(24), gid);
+}
+
+unsafe fn own_patch_statx_fd(buf: *mut u8, fd: CInt) {
+    let mut gp = [0u8; PATH_MAX];
+    match fd_guest_path(fd, &mut gp) {
+        Some(n) => own_patch_statx_path(buf, &gp[..n]),
+        None => own_patch_statx(buf),
+    }
 }
 
 /// glibc's own device packing (gnu_dev_makedev), so a record written from
@@ -8404,6 +8593,12 @@ pub unsafe extern "C" fn syscall(
     a5: usize,
     a6: usize,
 ) -> CLong {
+    // Bun routes some 64-bit file calls through libc's variadic `syscall()`.
+    // Keep the raw number and path visible while validating that the interpose
+    // actually catches Claude instead of letting the call reach Android's /tmp.
+    if dbg_on() && nr as i32 == 56 && a2 != 0 {
+        dbg_file(&[b"raw-syscall openat ", bytes(a2 as *const CChar), b"\n"]);
+    }
     match nr as i32 {
         291 => statx(
             a1 as CInt,
@@ -8460,6 +8655,7 @@ pub unsafe extern "C" fn syscall(
         88 => utimensat(a1 as CInt, a2 as *const CChar, a3 as *const u8, a4 as CInt) as CLong,
         45 => truncate(a1 as *const CChar, a2 as i64) as CLong,
         49 => chdir(a1 as *const CChar) as CLong,
+        50 => fchdir(a1 as CInt) as CLong,
         43 => statfs(a1 as *const CChar, a2 as *mut u8) as CLong,
         281 => execveat(
             a1 as CInt,
@@ -8790,19 +8986,13 @@ pub unsafe extern "C" fn readlinkat(
         dbg(&[b" p=", bytes(path), b"\n"]);
     }
     let rfd = rootfd();
-    if rfd < 0 && dirfd != AT_FDCWD && !absolute {
-        return ssize_or_errno(syscall4(
-            SYS_READLINKAT,
-            dirfd as usize,
-            path as usize,
-            out as usize,
-            len,
-        ));
-    }
     let mut gp = [0u8; PATH_MAX];
-    if rfd >= 0 && dirfd != AT_FDCWD && !absolute {
+    if dirfd != AT_FDCWD && !absolute {
         match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
-            Ok(Some(n)) => {
+            Ok(DirfdRel::Guest(n)) => {
+                if rfd < 0 {
+                    return set_errno(13) as Ssize;
+                }
                 let mut name = [0u8; 256];
                 let parent = match rc::resolve_parent(rfd, &gp[..n], &mut name) {
                     Ok(fd) => fd,
@@ -8822,7 +9012,7 @@ pub unsafe extern "C" fn readlinkat(
                 }
                 return r;
             }
-            Ok(None) => {
+            Ok(DirfdRel::HostPass) => {
                 let r = syscall4(
                     SYS_READLINKAT,
                     dirfd as usize,
@@ -8860,7 +9050,7 @@ pub unsafe extern "C" fn readlinkat(
         );
         return ssize_or_errno(readlink_guestify(out, r));
     }
-    if rfd >= 0 && passthrough(&gp[..n]) {
+    if passthrough(&gp[..n]) {
         let r = syscall4(
             SYS_READLINKAT,
             AT_FDCWD as usize,
@@ -8869,6 +9059,9 @@ pub unsafe extern "C" fn readlinkat(
             len,
         );
         return ssize_or_errno(readlink_guestify(out, r));
+    }
+    if rfd < 0 {
+        return set_errno(13) as Ssize;
     }
     let mut name = [0u8; 256];
     let parent = match rc::resolve_parent(rfd, &gp[..n], &mut name) {
@@ -9178,6 +9371,11 @@ pub unsafe extern "C" fn chdir(path: *const CChar) -> CInt {
             if r < 0 {
                 return ret_or_errno(r);
             }
+            // Resolving the target above may populate the cwd cache while the
+            // process is still in the old directory. The kernel switch happens
+            // after that, so a before-only invalidation leaves the cache one
+            // directory behind (`cd /home/qwer; mkdir child` writes /home/child).
+            paths_invalidate();
             let mut realnow = [0u8; PATH_MAX];
             let rn2 = syscall4(
                 SYS_READLINKAT,
@@ -9205,6 +9403,9 @@ pub unsafe extern "C" fn fchdir(fd: CInt) -> CInt {
         return set_errno(13);
     }
     let r = syscall4(SYS_FCHDIR, fd as usize, 0, 0, 0);
+    if r >= 0 {
+        paths_invalidate();
+    }
     ret_or_errno(r)
 }
 
@@ -9351,14 +9552,14 @@ unsafe fn statx_inner(
                 );
                 rc::close(fd);
                 if r == 0 {
-                    own_patch_statx(buf);
+                    own_patch_statx_path(buf, &gp[..n]);
                 }
                 return ret_or_errno(r);
             }
         }
     }
     if *path == 0 && flags & AT_EMPTY_PATH != 0 {
-        return ret_or_errno(syscall5(
+        let r = ret_or_errno(syscall5(
             SYS_STATX,
             dirfd as usize,
             path as usize,
@@ -9366,6 +9567,10 @@ unsafe fn statx_inner(
             mask as usize,
             buf as usize,
         ));
+        if r == 0 {
+            own_patch_statx_fd(buf, dirfd);
+        }
+        return r;
     }
     let follow = flags & AT_SYMLINK_NOFOLLOW == 0;
     let fd = match target_fd(dirfd, path, follow) {
@@ -9386,10 +9591,10 @@ unsafe fn statx_inner(
         mask as usize,
         buf as usize,
     );
-    rc::close(fd);
     if r == 0 {
-        own_patch_statx(buf);
+        own_patch_statx_fd(buf, fd);
     }
+    rc::close(fd);
     ret_or_errno(r)
 }
 
@@ -9750,7 +9955,11 @@ where
     };
     let rfd = rootfd();
     let mut raw = [0u8; PATH_MAX];
-    if rfd >= 0 && !passthrough(&gp[..n]) {
+    if !passthrough(&gp[..n]) {
+        if rfd < 0 {
+            *__errno_location() = 13;
+            return -1;
+        }
         let mut name = [0u8; 256];
         let parent = if follow {
             rc::resolve_parent_follow(rfd, &gp[..n], &mut name)
@@ -10416,17 +10625,7 @@ pub unsafe extern "C" fn execve(
     let envp = augmented_env.as_ptr(envp);
     let rfd = rootfd();
     if rfd < 0 {
-        let mut gp = [0u8; PATH_MAX];
-        if abs_guest(path, &mut gp).is_none() {
-            return set_errno(36);
-        }
-        return ret_or_errno(syscall4(
-            SYS_EXECVE,
-            gp.as_ptr() as usize,
-            argv as usize,
-            envp as usize,
-            0,
-        ));
+        return set_errno(13);
     }
     let mut gp = [0u8; PATH_MAX];
     let n = match abs_guest(path, &mut gp) {
@@ -10777,8 +10976,8 @@ pub unsafe extern "C" fn execveat(
         }
     } else {
         match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
-            Ok(Some(n)) => n,
-            Ok(None) => return set_errno(2),
+            Ok(DirfdRel::Guest(n)) => n,
+            Ok(DirfdRel::HostPass) => return set_errno(2),
             Err(e) => return set_errno(e),
         }
     };
@@ -12875,7 +13074,7 @@ pub unsafe extern "C" fn fstat64(fd: CInt, st: *mut u8) -> CInt {
     }
     let r = ret_or_errno(syscall4(SYS_FSTAT, fd as usize, st as usize, 0, 0));
     if r == 0 {
-        own_patch_stat(st);
+        own_patch_stat_fd(st, fd);
     }
     r
 }
@@ -12904,7 +13103,7 @@ pub unsafe extern "C" fn faccessat(
             if syscall4(SYS_FSTAT, dirfd as usize, st.as_mut_ptr() as usize, 0, 0) < 0 {
                 return -1;
             }
-            own_patch_stat(st.as_mut_ptr());
+            own_patch_stat_fd(st.as_mut_ptr(), dirfd);
             return match fake_access_mode(mode, st.as_ptr()) {
                 Ok(()) => 0,
                 Err(e) => set_errno(e),
@@ -12925,60 +13124,85 @@ pub unsafe extern "C" fn faccessat(
         return access(path, mode);
     }
     if dirfd != AT_FDCWD && !absolute {
-        if rfd >= 0 {
-            let mut gp = [0u8; PATH_MAX];
-            match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
-                Ok(Some(n)) => {
-                    let mut facade = [0u8; PATH_MAX];
-                    if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
-                        let mut st = [0u8; 128];
-                        let r = syscall4(
-                            SYS_NEWFSTATAT,
-                            AT_FDCWD as usize,
-                            facade.as_ptr() as usize,
-                            st.as_mut_ptr() as usize,
-                            nofollow as usize,
-                        );
-                        if r < 0 {
-                            return ret_or_errno(r);
-                        }
-                        own_patch_stat(st.as_mut_ptr());
-                        return match fake_access_mode(mode, st.as_ptr()) {
-                            Ok(()) => 0,
-                            Err(e) => set_errno(e),
-                        };
+        let mut gp = [0u8; PATH_MAX];
+        match resolve_dirfd_rel(dirfd, bytes(path), &mut gp) {
+            Ok(DirfdRel::Guest(n)) => {
+                if verbose_on() {
+                    dbg(&[b"FACCESSAT rel fd="]);
+                    dbgn(&[], dirfd as i64);
+                    dbg(&[b" guest=", &gp[..n], b" flags="]);
+                    dbgn(&[], flags as i64);
+                    dbg(&[b"\n"]);
+                }
+                if rfd < 0 {
+                    return set_errno(13);
+                }
+                let mut facade = [0u8; PATH_MAX];
+                if let Some(sn) = iio_sys_host(&gp[..n], &mut facade) {
+                    let mut st = [0u8; 128];
+                    let r = syscall4(
+                        SYS_NEWFSTATAT,
+                        AT_FDCWD as usize,
+                        facade.as_ptr() as usize,
+                        st.as_mut_ptr() as usize,
+                        nofollow as usize,
+                    );
+                    if r < 0 {
+                        return ret_or_errno(r);
                     }
-                    if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
-                        let mut st = [0u8; 128];
-                        let r = syscall4(
-                            SYS_NEWFSTATAT,
-                            AT_FDCWD as usize,
-                            facade.as_ptr() as usize,
-                            st.as_mut_ptr() as usize,
-                            nofollow as usize,
-                        );
-                        if r < 0 {
-                            return ret_or_errno(r);
-                        }
-                        own_patch_stat(st.as_mut_ptr());
-                        return match fake_access_mode(mode, st.as_ptr()) {
-                            Ok(()) => 0,
-                            Err(e) => set_errno(e),
-                        };
-                    }
-                    let result = if fake_root_on() {
-                        fake_access_path(rfd, &gp[..n], mode, flags)
-                    } else {
-                        rc::resolve_access(rfd, &gp[..n], mode, flags)
-                    };
-                    return match result {
+                    own_patch_stat_path(st.as_mut_ptr(), &gp[..n]);
+                    return match fake_access_mode(mode, st.as_ptr()) {
                         Ok(()) => 0,
                         Err(e) => set_errno(e),
                     };
                 }
-                Ok(None) => {}
-                Err(e) => return set_errno(e),
+                if let Some(sn) = v4l2_sys_host(&gp[..n], &mut facade) {
+                    let mut st = [0u8; 128];
+                    let r = syscall4(
+                        SYS_NEWFSTATAT,
+                        AT_FDCWD as usize,
+                        facade.as_ptr() as usize,
+                        st.as_mut_ptr() as usize,
+                        nofollow as usize,
+                    );
+                    if r < 0 {
+                        return ret_or_errno(r);
+                    }
+                    own_patch_stat_path(st.as_mut_ptr(), &gp[..n]);
+                    return match fake_access_mode(mode, st.as_ptr()) {
+                        Ok(()) => 0,
+                        Err(e) => set_errno(e),
+                    };
+                }
+                let result = if fake_root_on() {
+                    fake_access_path(rfd, &gp[..n], mode, flags)
+                } else {
+                    rc::resolve_access(rfd, &gp[..n], mode, flags)
+                };
+                if verbose_on() {
+                    dbg(&[b"FACCESSAT rel result="]);
+                    dbgn(
+                        &[],
+                        match &result {
+                            Ok(()) => 0,
+                            Err(e) => *e as i64,
+                        },
+                    );
+                    dbg(&[b"\n"]);
+                }
+                return match result {
+                    Ok(()) => 0,
+                    Err(e) => set_errno(e),
+                };
             }
+            Ok(DirfdRel::HostPass) => {
+                if verbose_on() {
+                    dbg(&[b"FACCESSAT rel host-pass fd="]);
+                    dbgn(&[], dirfd as i64);
+                    dbg(&[b" name=", bytes(path), b"\n"]);
+                }
+            }
+            Err(e) => return set_errno(e),
         }
         if nofollow {
             return accessat_nofollow(dirfd, path, mode);
@@ -12996,7 +13220,10 @@ pub unsafe extern "C" fn faccessat(
         Some(n) => n,
         None => return set_errno(36),
     };
-    if rfd >= 0 && !passthrough(&gp[..n]) {
+    if !passthrough(&gp[..n]) {
+        if rfd < 0 {
+            return set_errno(13);
+        }
         let result = if fake_root_on() {
             fake_access_path(rfd, &gp[..n], mode, flags)
         } else {

@@ -1895,8 +1895,14 @@ impl Ctx {
                     let Some(tmp) = self.readv_scratch() else {
                         return -EIO;
                     };
-                    if !nv12_letterbox(read_dst, w as usize, h as usize, tmp, dw as usize, dh as usize)
-                    {
+                    if !nv12_letterbox(
+                        read_dst,
+                        w as usize,
+                        h as usize,
+                        tmp,
+                        dw as usize,
+                        dh as usize,
+                    ) {
                         return -EIO;
                     }
                     let len = nv12_frame_size(dw as usize, dh as usize).unwrap_or(0);
@@ -1908,7 +1914,14 @@ impl Ctx {
             } else if direct_nv12 {
                 bytes
             } else {
-                if !nv12_letterbox(read_dst, w as usize, h as usize, dst, dw as usize, dh as usize) {
+                if !nv12_letterbox(
+                    read_dst,
+                    w as usize,
+                    h as usize,
+                    dst,
+                    dw as usize,
+                    dh as usize,
+                ) {
                     return -EIO;
                 }
                 nv12_frame_size(dw as usize, dh as usize).unwrap_or(0)
