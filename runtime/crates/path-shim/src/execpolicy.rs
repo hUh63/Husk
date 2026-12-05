@@ -9,9 +9,37 @@
 //! 以前这条规则写在 `doro-firefox` / `firefox-bin` 的 sh 壳里。壳的问题是**可被
 //! 绕过**：Firefox 自己点「设为默认浏览器」时会用
 //! `g_app_info_create_from_commandline()` 生成 `userapp-Firefox-XXXX.desktop`，
-//! 里面的 Exec 直指二进制，任何 sh 壳都被跳过。把规则搬到 execve 之后，**没有
-//! 任何入口能跳过它**——因为所有入口最终都要经过 execve（execv/execvp/execvpe/
-//! posix_spawn/system 全部都折到这一个符号）。
+//! 里面的 Exec 直指二进制，任何 sh 壳都被跳过。
+//!
+//! ## 覆盖面（写清楚，别再写成"没有入口能跳过"）
+//!
+//! - `execv` / `execvp` / `execvpe` / `posix_spawn` / `system` → 最终折到 `execve` 钩子：**覆盖**
+//! - `execveat` → 本文件外的钩子把它折成一次 `execve`（含 dirfd 相对路径解析）：**覆盖**
+//! - `execveat(AT_EMPTY_PATH)` / `fexecve` → 返回 `ENOSYS`，glibc 回退到
+//!   `/proc/self/fd/N` 再走 `execve`：**靠回退覆盖**，本身不注入
+//! - 直接 `syscall(SYS_execveat, …)`：**不覆盖**（内核层没有拦截点）
+//!
+//! ## 保底（fail-open —— 宁可少补，不可把应用弄起不来）
+//!
+//! 1. 任何一步拿不准（分配失败、目标不可读、规则判断所需文件缺失）→ **原样放行**，
+//!    不注入，并写一条 `skip|…` 日志。
+//! 2. 特征判断要求目标本身是 ELF（`\x7fELF`）。同目录有 `chrome-sandbox` 但目标
+//!    是 shell 脚本时不再补 `--no-sandbox`——那会把脚本的 `$1` 变成 `--no-sandbox`。
+//! 3. 注入前先查参数是否已存在：调用方给的永远优先，永不覆盖。
+//! 4. `NR_EXEC_POLICY_OFF=1` 整层关掉（bisect 用）。
+//!
+//! ## 特征表（改规则只改这里 + 对应的 `*_like()`）
+//!
+//! | 特征 | 判定位置 | 动作 |
+//! | --- | --- | --- |
+//! | 同目录存在 `chrome-sandbox` **且目标为 ELF** | `chromium_like()` 规则 1 | 补 `--no-sandbox` |
+//! | basename ∈ {chrome, chromium, electron, brave, msedge, …} | `chromium_like()` 规则 2 | 补 `--no-sandbox` |
+//! | guest 路径 == `/opt/firefox/firefox-bin[.real]` **且非子进程** | `ensure_args()` | 补 `-profile /opt/firefox/doro-profile` |
+//! | 其余（含 Claude Code 这类单文件 ELF、纯 CLI） | — | **不注入**，只记日志 |
+//!
+//! 日志：`<rootfs>/tmp/nr-execpolicy.log`，一行一条
+//! `execpolicy|<pid>|<inject\|skip\|off>|<family>|<arg>|<path>`。
+//! `NR_EXEC_POLICY_LOG=off` 关掉。
 //!
 //! ## 规矩
 //!
@@ -28,7 +56,7 @@
 //! 注入后的 argv 用 malloc 分配，由 [`ExecArgs`] 的 Drop 释放。execve 成功时进程
 //! 映像被换掉，析构不会跑（也不需要跑）；只有失败返回才走到 Drop。所以不存在泄漏。
 
-use crate::{CChar, PATH_MAX};
+use crate::{CChar, CInt, PATH_MAX};
 
 extern "C" {
     fn malloc(size: usize) -> *mut u8;
@@ -46,6 +74,26 @@ const FIREFOX_BIN: &[u8] = b"/opt/firefox/firefox-bin";
 const FIREFOX_BIN_REAL: &[u8] = b"/opt/firefox/firefox-bin.real";
 /// 统一 profile 的目录。
 const FIREFOX_PROFILE: &[u8] = b"/opt/firefox/doro-profile";
+
+/// Chromium 系每个发行版都在可执行文件旁边放一个 setuid 沙箱辅助程序。
+/// 它是判断「这个二进制是不是 Chromium 系」最可靠的信号 —— 比名字可靠，
+/// Electron 应用的可执行文件名五花八门（electron / 某 App 自己的名字）。
+const CHROME_SANDBOX_NAME: &[u8] = b"/chrome-sandbox";
+/// 名字兜底：发行版自带的 Chromium/Chrome 不一定被我们扫到沙箱文件
+/// （比如包管理器把它放在 ../chrome-sandbox），再按 basename 认一次。
+const CHROME_BINARIES: [&[u8]; 10] = [
+    b"chrome",
+    b"chromium",
+    b"chromium-browser",
+    b"google-chrome",
+    b"google-chrome-stable",
+    b"electron",
+    b"brave",
+    b"brave-browser",
+    b"msedge",
+    b"microsoft-edge",
+];
+const NO_SANDBOX: &[u8] = b"--no-sandbox";
 
 /// 会被视为「调用方已经指定了 profile」的参数。命中任意一个就不再注入。
 const PROFILE_FLAGS: [&[u8]; 3] = [b"-profile", b"--profile", b"-P"];
@@ -257,9 +305,191 @@ unsafe fn firefox(argv: *const *const CChar) -> ExecArgs {
         }
     }
     if !path_exists(FIREFOX_PROFILE) {
+        // 保底：profile 目录不在就不补，但必须留痕——否则「多入口抢锁」
+        // 那个老毛病回来时，日志里什么都看不到。
+        exec_log(&[b"skip", b"firefox", b"no-profile-dir", FIREFOX_BIN]);
         return ExecArgs::none();
     }
-    append(argv, n, &[b"-profile", FIREFOX_PROFILE])
+    let out = append(argv, n, &[b"-profile", FIREFOX_PROFILE]);
+    if out.ptrs.is_null() {
+        exec_log(&[b"skip", b"firefox", b"alloc-failed", FIREFOX_BIN]);
+    } else {
+        exec_log(&[b"inject", b"firefox", b"-profile", FIREFOX_BIN]);
+    }
+    out
+}
+
+/// 路径最后一段。
+fn basename(p: &[u8]) -> &[u8] {
+    let mut i = p.len();
+    while i > 0 {
+        if p[i - 1] == b'/' {
+            return &p[i..];
+        }
+        i -= 1;
+    }
+    p
+}
+
+/// 决策日志：一行一条，落在 guest 的 `/tmp/nr-execpolicy.log`。
+///
+/// 存在的理由：今天这套「统一接口」已经两次需要靠事后推理才知道"到底补没补、
+/// 补给了谁"。一条日志比一次二分便宜。默认开（每次注入一条，不刷屏）；
+/// `NR_EXEC_POLICY_LOG=off` 关掉。
+unsafe fn exec_log(parts: &[&[u8]]) {
+    if let Some(v) = crate::env_lookup(b"NR_EXEC_POLICY_LOG") {
+        if v == b"off" || v == b"0" || v == b"false" {
+            return;
+        }
+    }
+    let root = crate::guest_root();
+    let suf = b"/tmp/nr-execpolicy.log";
+    if root.is_empty() || root.len() + suf.len() + 1 >= PATH_MAX {
+        return;
+    }
+    let mut p = [0u8; PATH_MAX];
+    p[..root.len()].copy_from_slice(root);
+    p[root.len()..root.len() + suf.len()].copy_from_slice(suf);
+    p[root.len() + suf.len()] = 0;
+    // O_WRONLY|O_CREAT|O_APPEND, 0644
+    let fd = crate::syscall4(
+        crate::SYS_OPENAT,
+        crate::AT_FDCWD as usize,
+        p.as_ptr() as usize,
+        (1 | 0o100 | 0o2000) as usize,
+        0o644,
+    );
+    if fd < 0 {
+        return;
+    }
+    crate::write_all(fd as CInt, b"execpolicy|");
+    let mut d = [0u8; 12];
+    let mut v = crate::syscall4(crate::SYS_GETPID, 0, 0, 0, 0) as u64;
+    let mut k = d.len();
+    if v == 0 {
+        k -= 1;
+        d[k] = b'0';
+    }
+    while v > 0 {
+        k -= 1;
+        d[k] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    crate::write_all(fd as CInt, b"pid=");
+    crate::write_all(fd as CInt, &d[k..]);
+    for part in parts.iter() {
+        crate::write_all(fd as CInt, b"|");
+        crate::write_all(fd as CInt, part);
+    }
+    crate::write_all(fd as CInt, b"\n");
+    crate::syscall4(crate::SYS_CLOSE, fd as usize, 0, 0, 0);
+}
+
+/// 目标本身是不是 ELF（`\x7fELF`）。
+///
+/// 保底的第二条：只按"目录里有 chrome-sandbox"就补 `--no-sandbox`，会把同目录下
+/// 的 shell 脚本也补上，脚本的 `$1` 于是变成 `--no-sandbox`——静默、难查。
+unsafe fn is_elf(guest: &[u8]) -> bool {
+    if guest.len() + 1 >= PATH_MAX {
+        return false;
+    }
+    let mut pz = [0u8; PATH_MAX];
+    pz[..guest.len()].copy_from_slice(guest);
+    pz[guest.len()] = 0;
+    let mut gp = [0u8; PATH_MAX];
+    let n = match crate::abs_guest_raw(pz.as_ptr() as *const CChar, &mut gp) {
+        Some(n) => n,
+        None => return false,
+    };
+    let mut real = [0u8; PATH_MAX];
+    let rn = match crate::mnt_real_path(&gp[..n], &mut real) {
+        Some(rn) => rn,
+        None => return false,
+    };
+    real[rn] = 0;
+    // O_RDONLY|O_CLOEXEC
+    let fd = crate::syscall4(
+        crate::SYS_OPENAT,
+        crate::AT_FDCWD as usize,
+        real.as_ptr() as usize,
+        0o2000000,
+        0,
+    );
+    if fd < 0 {
+        return false;
+    }
+    let mut b = [0u8; 4];
+    let r = crate::syscall4(crate::SYS_READ, fd as usize, b.as_mut_ptr() as usize, 4, 0);
+    crate::syscall4(crate::SYS_CLOSE, fd as usize, 0, 0, 0);
+    r == 4 && b == *b"\x7fELF"
+}
+
+/// 这个二进制是不是 Chromium 系（Chrome / Chromium / Electron 应用）。
+unsafe fn chromium_like(guest_path: &[u8]) -> bool {
+    // 1) 同目录下有 chrome-sandbox —— Electron/Chromium 打包的通用特征。
+    if guest_path.len() > 1 {
+        let mut i = guest_path.len();
+        while i > 1 {
+            i -= 1;
+            if guest_path[i] == b'/' {
+                let dir = &guest_path[..i];
+                if dir.len() + CHROME_SANDBOX_NAME.len() < PATH_MAX {
+                    let mut pz = [0u8; PATH_MAX];
+                    pz[..dir.len()].copy_from_slice(dir);
+                    pz[dir.len()..dir.len() + CHROME_SANDBOX_NAME.len()]
+                        .copy_from_slice(CHROME_SANDBOX_NAME);
+                    if path_exists(&pz[..dir.len() + CHROME_SANDBOX_NAME.len()]) {
+                        // 保底：同目录有沙箱辅助程序，但目标不是 ELF（脚本/包装器）
+                        // 时不能补参，否则参数会落到脚本的 $1 上。
+                        if is_elf(guest_path) {
+                            return true;
+                        }
+                        exec_log(&[b"skip", b"chromium", b"dir/sandbox-but-not-elf", guest_path]);
+                        return false;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    // 2) 名字兜底。
+    let base = basename(guest_path);
+    for b in CHROME_BINARIES.iter() {
+        if base == *b {
+            return true;
+        }
+    }
+    false
+}
+
+/// Chromium 系：每一次 exec 都必须带 `--no-sandbox`。
+///
+/// 为什么：这些发行版带一个 setuid 的 `chrome-sandbox` 辅助程序，启动时先检查
+/// 它是不是 root:root + 4755；不是就直接 FATAL 自杀（SIGTRAP）。husk 的容器里
+/// 没有 setuid 语义，这个检查永远过不了，于是所有 Chromium/Electron 应用
+/// 一启动就 `Trace/breakpoint trap`。
+///
+/// 不能只给主进程加：真机 Electron 33.2.0 实测，主进程带 `--no-sandbox` 后
+/// `--version` 正常，但创建 BrowserWindow 时 network service 子进程仍会崩溃并
+/// 触发 SIGTRAP。Chromium 的 utility/zygote 路径未必把全局开关完整复制给
+/// `/proc/self/exe` 的 re-exec，因此这里对主/子进程都做幂等补齐。
+unsafe fn chromium(argv: *const *const CChar, guest_path: &[u8]) -> ExecArgs {
+    let Some(n) = argv_len(argv) else {
+        return ExecArgs::none();
+    };
+    if argv_has(argv, n, NO_SANDBOX) {
+        return ExecArgs::none();
+    }
+    if !chromium_like(guest_path) {
+        return ExecArgs::none();
+    }
+    let out = append(argv, n, &[NO_SANDBOX]);
+    if out.ptrs.is_null() {
+        exec_log(&[b"skip", b"chromium", b"alloc-failed", guest_path]);
+    } else {
+        exec_log(&[b"inject", b"chromium", b"--no-sandbox", guest_path]);
+    }
+    out
 }
 
 /// 统一入口：`guest_path` 是这次 exec 要跑的 guest 绝对路径。
@@ -270,12 +500,13 @@ pub unsafe fn ensure_args(guest_path: &[u8], argv: *const *const CChar) -> ExecA
     if argv.is_null() {
         return ExecArgs::none();
     }
-    let known = guest_path == FIREFOX_BIN || guest_path == FIREFOX_BIN_REAL;
-    if !known {
-        return ExecArgs::none();
-    }
     if policy_off() {
+        // 整层被关掉时也留一条：bisect 的时候最想知道的就是"到底关没关"。
+        exec_log(&[b"off", b"env", b"NR_EXEC_POLICY_OFF", guest_path]);
         return ExecArgs::none();
     }
-    firefox(argv)
+    if guest_path == FIREFOX_BIN || guest_path == FIREFOX_BIN_REAL {
+        return firefox(argv);
+    }
+    chromium(argv, guest_path)
 }

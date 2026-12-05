@@ -4783,6 +4783,126 @@ unsafe fn vt_oct(at: &mut usize, v: u32) {
     vt_put(at, &d[i..]);
 }
 
+/// Reopen one of our memfds as a real `O_RDONLY` descriptor.
+///
+/// `memfd_create(2)` always returns `O_RDWR`; there is no read-only memfd.
+/// Chromium's `ReadOnlyFile` checks `/proc/<pid>/status` with
+/// `fcntl(F_GETFL)` and release-CHECKs if the descriptor is writable
+/// (DroidDeck PR #1280, same failure: Trace/breakpoint trap). On this device
+/// `/proc/self/fd/<n>` can be reopened read-only, which gives the kernel's
+/// own access mode instead of a shim-side lie.
+unsafe fn virt_reopen_ro(fd: CInt) -> Option<CInt> {
+    const PREFIX: &[u8] = b"/proc/self/fd/";
+    let mut path = [0u8; 32];
+    path[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut n = PREFIX.len();
+    let mut digits = [0u8; 10];
+    let mut k = 0usize;
+    let mut v = fd as u32;
+    loop {
+        digits[k] = b'0' + (v % 10) as u8;
+        v /= 10;
+        k += 1;
+        if v == 0 || k == digits.len() {
+            break;
+        }
+    }
+    while k > 0 {
+        k -= 1;
+        path[n] = digits[k];
+        n += 1;
+    }
+    path[n] = 0;
+    let ro = syscall4(
+        SYS_OPENAT,
+        AT_FDCWD as usize,
+        path.as_ptr() as usize,
+        (O_RDONLY0 | O_CLOEXEC) as usize,
+        0,
+    ) as CInt;
+    if ro < 0 {
+        return None;
+    }
+    rc::close(fd);
+    Some(ro)
+}
+
+/// Fallback for ROMs that refuse reopening `/proc/self/fd/<n>`: put the bytes
+/// in a short-lived file under the guest's own `/tmp`, reopen it `O_RDONLY`, and
+/// unlink it immediately. The file is created under the rootfd, so no guest
+/// path can be pre-created by another process.
+unsafe fn virt_temp_ro(n: usize) -> Option<CInt> {
+    const PREFIX: &[u8] = b"tmp/.husk-virt-";
+    let rfd = rootfd();
+    if rfd < 0 {
+        return None;
+    }
+    let mut attempt = 0usize;
+    while attempt < 100 {
+        attempt += 1;
+        let mut path = [0u8; 48];
+        path[..PREFIX.len()].copy_from_slice(PREFIX);
+        let mut v = next_random();
+        let mut i = 0usize;
+        while i < 6 {
+            path[PREFIX.len() + i] = TMP_LETTERS[(v % 62) as usize];
+            v /= 62;
+            i += 1;
+        }
+        let used = PREFIX.len() + 6;
+        path[used] = 0;
+        let wfd = syscall4(
+            SYS_OPENAT,
+            rfd as usize,
+            path.as_ptr() as usize,
+            (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC) as usize,
+            0o600,
+        ) as CInt;
+        if wfd < 0 {
+            if *__errno_location() == EEXIST {
+                continue;
+            }
+            return None;
+        }
+        let mut off = 0usize;
+        let mut ok = true;
+        while off < n {
+            let w = syscall4(
+                SYS_WRITE,
+                wfd as usize,
+                VTEXT.as_ptr().add(off) as usize,
+                n - off,
+                0,
+            );
+            if w <= 0 {
+                ok = false;
+                break;
+            }
+            off += w as usize;
+        }
+        syscall4(SYS_CLOSE, wfd as usize, 0, 0, 0);
+        if !ok {
+            syscall4(SYS_UNLINKAT, rfd as usize, path.as_ptr() as usize, 0, 0);
+            return None;
+        }
+        let ro = syscall4(
+            SYS_OPENAT,
+            rfd as usize,
+            path.as_ptr() as usize,
+            (O_RDONLY0 | O_CLOEXEC) as usize,
+            0,
+        ) as CInt;
+        syscall4(SYS_UNLINKAT, rfd as usize, path.as_ptr() as usize, 0, 0);
+        if ro >= 0 {
+            return Some(ro);
+        }
+        if *__errno_location() != EEXIST {
+            return None;
+        }
+    }
+    None
+}
+
 /// Serve a file the namespace owns but the kernel cannot give us.
 unsafe fn virt_open(p: &[u8], flags: CInt) -> Option<CInt> {
     if !virt_lock() {
@@ -4835,6 +4955,17 @@ unsafe fn virt_open(p: &[u8], flags: CInt) -> Option<CInt> {
         off += w as usize;
     }
     syscall4(SYS_LSEEK, fd as usize, 0, 0, 0);
+    // The caller asked for a read-only view. Hand back a descriptor whose real
+    // `F_GETFL` says so; Chromium checks this, and a memfd's O_RDWR is visible.
+    if let Some(ro) = virt_reopen_ro(fd) {
+        virt_unlock();
+        return Some(ro);
+    }
+    if let Some(ro) = virt_temp_ro(n) {
+        rc::close(fd);
+        virt_unlock();
+        return Some(ro);
+    }
     virt_unlock();
     Some(fd)
 }
@@ -5701,11 +5832,21 @@ unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt 
             ));
         }
         // 父目录缓存命中：一条 fstatat，不再逐段走。
+        //
+        // **只在 AT_SYMLINK_NOFOLLOW 时走这条快路。** 缓存键是「文本上的父目录」，
+        // 值是那个父目录解析后的真实句柄；只有 lstat 要的正好是「父目录 + 最后一段
+        // 名字」，键和值才对得上。stat 要跟最终软链，解析后父目录会变成链接目标的
+        // 目录（见 resolve_parent_follow 的注释），拿它去 stat 原名既得错结果、
+        // 又会把「/usr/bin」这个键写成链接目标的 fd，缓存从此永久是歪的。
+        // 2026-12-05 实机：`[ -h /usr/bin/soffice ]` 在 dash/sh 里全线返回假
+        // （bash/python 走别的入口反而对），LibreOffice 的 soffice 自定位循环一次
+        // 都不执行 → `exec: /usr/bin/oosplash: not found`，Office 整个打不开。
+        let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
         let mut cut = n;
         while cut > 0 && gp[cut - 1] != b'/' {
             cut -= 1;
         }
-        if n > 1 && cut > 0 && cut < n && cache_on(CACHE_BIT_PFD) {
+        if nofollow && n > 1 && cut > 0 && cut < n && cache_on(CACHE_BIT_PFD) {
             let dirlen = if cut <= 1 { 1 } else { cut - 1 };
             let namelen = n - cut;
             if namelen < 255 {
@@ -5729,7 +5870,9 @@ unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt 
                     return r;
                 }
                 let mut name = [0u8; 256];
-                match rc::resolve_parent_follow(rfd, &gp[..n], &mut name) {
+                // 这里必须用**不跟随最终段**的解析：键是文本父目录，fd 也必须是
+                // 同一个文本父目录，否则缓存被写歪（见上）。
+                match rc::resolve_parent(rfd, &gp[..n], &mut name) {
                     Ok(pfd) => {
                         let r = ret_or_errno(syscall4(
                             SYS_NEWFSTATAT,
@@ -6633,15 +6776,28 @@ unsafe fn host_dirfd_safe(dirfd: CInt, rel: &[u8]) -> Option<usize> {
     if !recognized {
         return None;
     }
+    // Chromium's ProcUtil::HasOpenDirectory() opens `self/fd/` relative to an
+    // already-open `/proc` directory and release-CHECKs if that fails. That is
+    // the same process enumerating its own descriptors, not a namespace escape:
+    // the caller already holds those fds. Allow exactly `self/fd` and
+    // `thread-self/fd` (including children); every other proc magic link stays
+    // refused, and `..` is rejected below in all cases.
+    let proc_self_fd = rel == b"self/fd"
+        || rel.starts_with(b"self/fd/")
+        || rel == b"thread-self/fd"
+        || rel.starts_with(b"thread-self/fd/");
     for c in rel.split(|x| *x == b'/') {
         if c == b".." {
             return None;
         }
-        // These are symlinks whose targets are chosen by the kernel and can
-        // escape the passed-through root. Absolute paths to /proc/self/fd are
-        // handled by the normal shim resolver; relative traversal through the
-        // same name is an easy namespace escape.
-        if is_proc && matches!(c, b"root" | b"cwd" | b"exe" | b"fd" | b"map_files") {
+        // These symlinks have kernel-chosen targets and can escape the
+        // passed-through root. Absolute paths to /proc/self/fd are handled by
+        // the normal shim resolver; relative traversal through `fd` is the
+        // same escape, except for the same-process form above.
+        if is_proc
+            && (matches!(c, b"root" | b"cwd" | b"exe" | b"map_files")
+                || (c == b"fd" && !proc_self_fd))
+        {
             return None;
         }
         if is_dev && matches!(c, b"fd" | b"stdin" | b"stdout" | b"stderr") {
