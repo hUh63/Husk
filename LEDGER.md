@@ -1801,3 +1801,43 @@ mCurrentFocus=NotificationShade
 - 正式 APK 覆盖安装与桌面替换。
 
 临时 `/sdcard/husk-dev-*`、旧 APK 和 debug 初始化钩子必须在发布前清除；主源码中的临时 dev-init 已移除。尚未 commit/push，也没有替换 Release 资产。
+
+---
+
+## §45 2026-12-05 晚 · 结案汇总：P0 / 5× / 远程呈现链 / 默认浏览器 / 键条 / Chromium 定因
+
+> 记录人：本机 Agent（对着 git 与真机逐条核过一遍）。这一节是**总账层面的结案**，
+> 逐条细节在 LinuxHub 仓库 `PENDING-2026-12-04.md` 与本文 §42~§44。
+
+### 已结案（各有代码位置或真机验收，FACT）
+
+| 项 | 结论 | 依据 |
+|---|---|---|
+| P0 路径身份统一 | **FIXED** | `path-shim` `own_lookup()` 按路径前缀归属 + dirfd 相对路径不再落宿主树；App 侧 `chown` 0 处调用（LinuxHub `31d80e16`）；冷启动 ×3 `SIGSEGV 0`，`/tmp` 1777、`/tmp/runtime-*` 700、`mimeapps.list` 644、`/usr /etc /opt` 仍 0:0 755 |
+| 全新初始化 | **PASS**（2026-12-05，用户亲自跑） | 多次从零初始化进桌面；139 未复现（首次关缓存、预热后再开三层） |
+| P2 5× 提速 | **DONE** | 预热式开关：首启 `cacheFlags()=0`，`~/.cache` 与 `~/.local/share/applications` 落地后落 marker，此后每会话三层全开；`stat` 35.85→8.56 µs（4.19×），主体是挂载表节流 `NR_MNT_EVERY 128→32` |
+| 默认浏览器不被顶 | **FIXED** | 根因是 P0 归属（GIO 写 mimeapps 静默失败），随 P0 一起好；`mimeinfo.cache` 归一化后不再回退 `/etc/xdg` |
+| 安装器钩子 | **FIXED** | `doro-refresh-launchers.sh` 已删除；`linuxhub-deb-installer.sh` 里 `refresh-launchers` / `doro-gpu-run` / `wechat` 前缀 0 命中（LinuxHub `1e3a9d77`） |
+| 远程呈现链五处 | **FIXED · 用户已验收** | `d38055eb`：stride 压紧修花屏、删等比缩放修黑边、改发轴事件修双指横滑/滚轮、码率与阈值调优修模糊、换单环修首帧 |
+| 远程双鼠标 | **FIXED** | web 客户端 `canvas{cursor:none}` + 宿主下发 `localCursor`（`assets/remote/index.html` 12/217 行），页面上只留 guest 一个指针 |
+| 远程鼠标卡死 | **FIXED** | 同一文件：`blur→releaseButtons()`、`lostpointercapture`/`pointercancel`/`visibilitychange` 只松按键、`pointerenter→resyncPointer()`；pointermove 挂 `document` 而非 canvas |
+| 远程小窗/比例 | **FIXED** | 同 `d38055eb` + canvas `width/height:100%`，任意窗口尺寸不锁比例、不出竖条纹 |
+| 远程宿主键盘输入法 | **FIXED** | 同一文件：发 `ev.code` 物理键位；中文走 `composition*` 文本通道；`paste` 送文本；隐藏输入框跟鼠标定位候选框；`blur` 自动抢回焦点 |
+| 相机三份/下半绿 | **FIXED · 用户验收** | §30 |
+| 桌面功能键条 | **DONE · 用户验收** | LinuxHub `05f6b997`：双指捏合呼出，自绘半透明直角板（两行常驻、`imePadding` 跟随键盘、矢量箭头、⌨ 常驻淡紫底、✕ 纯紫字符） |
+
+### 未结案（真没做，别当已完成）
+
+| 项 | 状态 |
+|---|---|
+| 视频每几秒卡一下（音视频同时） | 部分：音画已同步，周期性顿一下仍在（见 §35/§36 的软件合成链） |
+| 安卓应用进抽屉 → 原生可缩放窗口 | 未做：现在仍是直接跳它自己的 Activity |
+| Chromium 系（微信 4.1 / Chrome）原生适配 | **挂起 H68**：本机内核无 userns（`unshare --user` EINVAL、`--net/--pid` EPERM、`/proc/sys/user/max_user_namespaces` 不存在）→ Chromium 自研 sandbox SIGTRAP `rc=133`；`--no-sandbox` 已被证实进 argv 但无效 |
+| 远程桌面切回本地桌面 | 已知限制：会话会接管显示后端，切回本地黑屏，需重开 App（发行说明必须带） |
+
+### 一条给后来者的口径
+
+**backdrop 玻璃在桌面（SurfaceView）上永远采不到画面**：库的玻璃画的是录制纹理，
+SurfaceView 是独立 surface，不进 Compose 的 RenderNode 树。page 槽采到浅底⇒白板，
+overlay 槽采到 page 的黑底⇒黑板，两条都真机试过。要真折射只能换 TextureView（掉延迟）
+或系统级 blur-behind（全屏窗口被系统拒）。不要再在这上面花时间。
