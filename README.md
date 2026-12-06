@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <strong>Android 上的原生 Linux 运行时。</strong><br>
-  在 Android 内核上直接运行 glibc Linux 用户态；不使用 PRoot 跟踪器，也不是第二套虚拟机。
+  <strong>让真实的 glibc Linux 用户态，作为普通 Android 应用直接跑在内核上。</strong><br>
+  不是模拟器、不是虚拟机、也不是 PRoot —— 运行时零 <code>ptrace</code>、零 syscall 拦截，路径层缓存让密集 syscall 负载贴着原生走。
 </p>
 
 <p align="center">

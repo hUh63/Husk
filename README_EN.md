@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <strong>A native Linux runtime for Android.</strong><br>
-  Runs a real glibc Linux userland directly on the Android kernel: no PRoot tracer and no second VM.
+  <strong>Runs a real glibc Linux userland as an ordinary Android app, directly on the kernel.</strong><br>
+  Not an emulator, not a VM, not PRoot — zero <code>ptrace</code>, zero syscall interception, and a path-layer cache that keeps syscall-heavy workloads close to native.
 </p>
 
 <p align="center">
