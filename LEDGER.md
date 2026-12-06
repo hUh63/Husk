@@ -2061,3 +2061,35 @@ codex 的 app-server 是 ChatGPT 启动必备的 stdio 子进程，它的 sqlite
   （ChatGPT 正好有 `CODEX_HOME`）或换动态版本。
 - Android 侧直接 exec、完全不经过加载器的进程，不在覆盖范围内（没有拦截点）。
 - 不做 seccomp/SIGSYS 或 ptrace 拦截：项目硬约束禁止把 syscall 拦截当常规执行路径。
+
+### §51 补记：第二个独立原因——Chromium 系识别漏了结构特征
+
+修好静态 ELF 之后 ChatGPT 仍然起不来，是**另一个**原因（FACT）：
+
+```
+$ /usr/lib/chatgpt/ChatGPT          # 不带 --no-sandbox
+FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:144] No usable sandbox! …
+Trace/breakpoint trap                rc=133
+$ grep chatgpt tmp/nr-execpolicy.log
+（只有 static-elf 行，没有任何 inject|chromium 行）
+```
+
+`chromium_like()` 原来只有两条判定：名字表（`chrome`/`chromium`/`electron`/`brave`/`edge`…）和
+同目录 `chrome-sandbox`。`/usr/lib/chatgpt/ChatGPT` **两条都不满足**（名字不在表里、目录里没有
+`chrome-sandbox`），于是点图标启动时没人补 `--no-sandbox` → SIGTRAP。
+
+补第三条（结构特征，不是加白名单名字）：同目录存在 `chrome_100_percent.pak` 或
+`resources/app.asar`，且目标本身是 ELF ⇒ Chromium 系。这两个文件是 Chromium / Electron 打包
+必然带的产物，能覆盖"没有 chrome-sandbox 的打包方式"，脚本仍被 `is_elf` 挡住（fail-open，
+`skip|chromium|pak-but-not-elf`）。
+
+真机验证（PLE110，正常启动方式：不加 `--no-sandbox`、不加 `HOME`）：
+
+| 项 | 结果 |
+|---|---|
+| 注入 | `inject|chromium|--no-sandbox,--in-process-gpu,--password-store=basic,--ozone-platform=wayland,--disable-gpu|/usr/lib/chatgpt/ChatGPT` |
+| 静态规则 | `static-elf|real-paths|/usr/lib/chatgpt/resources/codex` |
+| 运行 | 7 个进程常驻，无 `No usable sandbox`、无 `Trace/breakpoint`、无 `bootstrap failed` |
+
+出厂口径：loader `6ab9206b…`；LinuxHub 的 `LOADER_SHA256` 已同步更新（**这一条是关键：
+loader 哈希写死在 APK 里，只换 assets 不改常量，应用会认为"已装好"而继续跑旧 loader**）。

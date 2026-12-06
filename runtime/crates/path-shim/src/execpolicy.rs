@@ -716,6 +716,29 @@ pub unsafe fn log_static(guest: &[u8]) {
     exec_log(&[b"static-elf", b"real-paths", guest]);
 }
 
+/// `guest_path` 的同级目录里有没有 `name`（`name` 可以带 `/`，如 `resources/app.asar`）。
+unsafe fn sibling_exists(guest_path: &[u8], name: &[u8]) -> bool {
+    if guest_path.len() < 2 || name.is_empty() {
+        return false;
+    }
+    let mut i = guest_path.len();
+    while i > 1 {
+        i -= 1;
+        if guest_path[i] == b'/' {
+            let dir = &guest_path[..i];
+            if dir.len() + 1 + name.len() < PATH_MAX {
+                let mut pz = [0u8; PATH_MAX];
+                pz[..dir.len()].copy_from_slice(dir);
+                pz[dir.len()] = b'/';
+                pz[dir.len() + 1..dir.len() + 1 + name.len()].copy_from_slice(name);
+                return path_exists(&pz[..dir.len() + 1 + name.len()]);
+            }
+            return false;
+        }
+    }
+    false
+}
+
 /// 这个二进制是不是 Chromium 系（Chrome / Chromium / Electron 应用）。
 unsafe fn chromium_like(guest_path: &[u8]) -> bool {
     let base = basename(guest_path);
@@ -754,6 +777,22 @@ unsafe fn chromium_like(guest_path: &[u8]) -> bool {
         if base == *b {
             return true;
         }
+    }
+    // 3) 结构特征：同目录有 Chromium 的资源包，或 Electron 的 `resources/app.asar`。
+    //
+    // 只按名字 + chrome-sandbox 认是不够的：ChatGPT 桌面端
+    // （`/usr/lib/chatgpt/ChatGPT`）名字不在表里、目录里也没有 chrome-sandbox，
+    // 于是点图标启动时没人给它补 `--no-sandbox`，直接
+    // `FATAL: No usable sandbox!` + SIGTRAP（rc=133）。这两个文件是 Chromium /
+    // Electron 打包必然带上的产物，比名字可靠，也不会误伤 shell 脚本（下面仍要求
+    // 目标本身是 ELF）。
+    if sibling_exists(guest_path, b"chrome_100_percent.pak")
+        || sibling_exists(guest_path, b"resources/app.asar")
+    {
+        if is_elf(guest_path) {
+            return true;
+        }
+        exec_log(&[b"skip", b"chromium", b"pak-but-not-elf", guest_path]);
     }
     false
 }

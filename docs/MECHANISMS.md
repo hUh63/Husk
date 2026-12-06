@@ -31,7 +31,7 @@
 | 9 | `/proc` 与合成文件 | 开 | `lib.rs` `virt_open()` 等 | `/proc/version`、`/proc/net/*`（`NR_NETIF`）、netlink（`NR_NL_OFF`）按需合成或拒绝 |
 | 10 | `ld.so.cache` 重写 | 开 | `rootcache.rs` | 把 guest 的 `ld.so.cache` 交给 glibc，条目路径改写成宿主真实路径 |
 | 11 | fork/exec 语义 | 开 | `lib.rs` `fork`/`dofork` 钩子 | `NR_FORK_DOFORK=0` 可整层回退（归因开关） |
-| 12 | Chromium/Electron 兼容 | 开 | `execpolicy.rs` `chromium_like()` | 按 ELF+同目录特征注入 `--no-sandbox` / `--ozone-platform=wayland` / `--disable-gpu`，子进程按 `--type=` 幂等 |
+| 12 | Chromium/Electron 兼容 | 开 | `execpolicy.rs` `chromium_like()` | 三条判定：名字表、同目录 `chrome-sandbox`、同目录 `chrome_100_percent.pak` 或 `resources/app.asar`；命中才注入 `--no-sandbox` / `--ozone-platform=wayland` / `--disable-gpu`，子进程按 `--type=` 幂等 |
 | 13 | 静态 ELF 真实路径视图 | 开 | `execpolicy.rs` `static_elf()` + `ExecEnv::prepare` | 没有 `PT_INTERP` 的 ELF 不加载我们，就把它看到的 `HOME`/`XDG_*`/`TMPDIR`/`PWD` 换成 rootfs 真实路径 |
 
 ## 2. 逐条说明
