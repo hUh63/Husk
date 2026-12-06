@@ -421,6 +421,7 @@ musl，是另一套装载和符号问题；换 rootfs 必须重新验证。
 | [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) | shell、工具链、系统服务和浏览器边界 |
 | [`docs/design/hardware-interface-map.md`](docs/design/hardware-interface-map.md) | GPU、相机、音频、视频、传感器、定位等接口分类 |
 | [`docs/STATUS.md`](docs/STATUS.md) | 当前设备与安装树状态 |
+| [`docs/ENVIRONMENT-FAQ.md`](docs/ENVIRONMENT-FAQ.md) | **踩坑总汇**：现象 → 根因 → 修法 → 怎么验（排障先查这里） |
 | [`docs/RESULTS.md`](docs/RESULTS.md) | 门禁矩阵和实测结果 |
 | [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) | 已知限制与不能宣称的内容 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 版本变更与延期账 |
