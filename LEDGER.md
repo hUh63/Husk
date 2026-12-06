@@ -1948,9 +1948,10 @@ overlay 槽采到 page 的黑底⇒黑板，两条都真机试过。要真折射
 
 ### 缓存复测（`stat` × 20,000，3 轮取最小，FACT）
 
-- `NR_PERF_CACHE=0` → **23.63 µs**（25.57 / 23.90 / 23.63）
+- 桌面 force-stop 后：`NR_PERF_CACHE=0` → **23.63 µs**（25.57 / 23.90 / 23.63）
 - `NR_PERF_CACHE=7` → **13.39 µs**（16.38 / 13.39 / 13.47）= **1.76×**
 - 逐层（桌面开着，绝对值偏高、层次有效）：`0`→28.84、`1`→15.76、`2`→15.63、`4`→16.46、`7`→15.99 µs
+- 桌面开着时的独立确认跑（本文档写作时复跑）：`0`→26.22、`7`→**15.92 µs（1.65×）**，`getpid` 0.26 µs
 - `strace -c`（×2,000）：每条 `stat` 从 **≈27 条 syscall 降到 ≈16 条**；每个路径组件
   `readlinkat(fd,"run")=-1 EINVAL` + `openat(O_PATH|O_NOFOLLOW|O_DIRECTORY)`，另有每条
   `stat` 的 `gettid×2 + dup + fcntl + close×3`
@@ -1978,3 +1979,35 @@ overlay 槽采到 page 的黑底⇒黑板，两条都真机试过。要真折射
   `claude-code` / `firefox` / `node22`，Electron 系来自独立应用仓库（「更多应用」），这次没装。
   §47 的结论仍以当时 PLE110 测试容器为准，不并入本次回归。
 - 门禁 A 整套未在 0.0.40 树上重跑。
+
+## §50 2026-12-06 · 「5× 去哪了」第一条实锤：`stat` 快路 2026-12-05 起只对 `lstat` 开
+
+### FACT
+
+1. **代码**：`runtime/crates/path-shim/src/lib.rs` 的 `stat_like_inner()` 里，父目录缓存快路
+   （一条 `fstatat`、不再逐段走）的进入条件是
+   `if nofollow && n > 1 && cut > 0 && cut < n && cache_on(CACHE_BIT_PFD)`，
+   `nofollow = flags & AT_SYMLINK_NOFOLLOW != 0`。注释写明这是 2026-12-05 为修 LibreOffice
+   `soffice` 自定位（`[ -h /usr/bin/soffice ]` 全线返假）而加的收窄。
+2. **后果**：Python `os.stat()` 走 follow（`flags=0`），**永远不进这条快路**；`os.lstat()` 才进。
+3. **实测（同一次跑，cache=7，桌面开着）**：`stat` 17.58 µs、`lstat` 8.37 µs —— follow 路径贵
+   2.1×；cache=0 时 35.41 / 26.37 µs。
+4. **实测 syscall 账**：`strace -c` 200 次 `lstat` → `gettid` 540、`openat` 434、`readlinkat` 448
+   （415 条 `EINVAL`）、`close` 502、`fstat` 403、`fcntl` 352、`newfstatat` 248
+   ⇒ **≈14.6 条/次**，其中 `readlinkat` 2.2 条/次，说明**即使 lstat 也在逐段走**，父目录快路
+   并没有稳定命中（单槽 pdc 的键/命中条件是下一个要查的点）。
+5. **时间线**：3.77 µs 那组测于 2026-12-03（loader `59773c63`，1,328,640 B）；出厂 `553be72a…`
+   是 1,398,272 B（**+69,632 B**），且包含 12-05 的快路收窄。
+
+### INFERENCE（未验证，不当结论用）
+
+5× 的主要来源是「挂载表节流 + 父目录 fd 快路」；0.0.40 把快路在 follow 路径上关掉后，`os.stat()`
+（也就是绝大多数程序读文件的方式）退化成逐段 `readlinkat + openat`，只剩 1.76×。3.77 → 8.37
+剩下的一大截，方向是「pdc 单槽为什么没命中」与「每条 stat 的 `gettid×2 + dup + fcntl + close×3`」。
+
+### 下一步（待做）
+
+1. 用 `git stash`/旧 tag 编一份 **12-03 那版 loader**，同机同 harness A/B，确认差异是代码而不是环境。
+2. 给 `pdc_get/pdc_put` 加计数（命中/未命中/键不匹配），看 2.2 条 `readlinkat` 从哪来。
+3. 若快路能对 follow 安全地开（键改成「父目录解析后句柄 + 最后一段」并校验 symlink），
+   再评估 LibreOffice 回归；不行就只在 `lstat` 上留 5×，`stat` 认 1.76×。
