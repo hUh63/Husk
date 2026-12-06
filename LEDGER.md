@@ -2198,3 +2198,59 @@ $ ~/statca2 (bionic) ; echo $? → 0，正常打印
   不能上 ptrace —— 项目硬约束）。当前只知道它发生在 glibc 启动早期。
 - 没验证：rootfs 缺 `ca-certificates` 时（`SSL_CERT_FILE` 指向不存在的文件）报什么错。
   预期是 TLS 报"找不到信任锚"，而不是回落到系统库——**UNKNOWN，未测**。
+
+## §55 2026-12-06 · §54 两条未结的收口：seccomp 黑名单查清 + CA 注入改成"探到才补"
+
+### 一、到底是哪些 syscall 被 Android seccomp 拦（不用 ptrace 也查得出）
+
+做法：写一个 bionic 静态探针（`aarch64-linux-android24-clang -static`，自身能跑），
+每个 syscall 单开一个 `fork()` 子进程去 `syscall(n, -1, 0,0,0,0,0)`，父进程 `waitpid`
+看子进程是 `SIGSYS(31)` 还是正常返回。谁死谁被拦，一次跑完，全程零 ptrace。
+
+RMX3357 / Android 13 / 天玑 实测（loader `b95577d8`）：
+
+| syscall | 号 | 结果 |
+|---|---|---|
+| `rseq` | 293 | **SIGSYS** |
+| `set_robust_list` | 99 | **SIGSYS** |
+| `get_robust_list` | 100 | **SIGSYS** |
+| `open_by_handle_at` | 265 | **SIGSYS** |
+| `kcmp` | 272 | **SIGSYS** |
+| `clone3` | 435 | **SIGSYS** |
+| `futex_waitv` | 449 | **SIGSYS** |
+| `io_uring_setup` | 425 | **SIGSYS** |
+| `getrandom` / `statx` / `membarrier` / `perf_event_open` / `bpf` / `userfaultfd` / `pidfd_open` / `set_tid_address` / `prlimit64` / `brk` / `mmap` / `clock_gettime` | — | 放行 |
+
+**结论**：glibc 启动早期必调 `rseq` + `set_robust_list` → 静态 glibc 必死（`rc=159`）。
+`GLIBC_TUNABLES=glibc.pthread.rseq=0` 试过，仍死（实测）。
+动态程序没事，是因为 `libc.so.6` 补丁在 libc 内部就把这两个调用绕过了 —— 静态程序没有那层补丁，
+而 seccomp 是内核态，execpolicy 够不着。
+
+→ **"静态 ELF 支持"的准确表述**：musl/Rust 类静态 ELF 可用；`gcc -static` 的 glibc 静态在
+Android app seccomp 下不可用，且**无解**（除非改二进制本身）。
+
+### 二、rootfs 没装 `ca-certificates` 时怎么办 —— 从"未知"改成"结构性不存在"
+
+不再去猜"报什么错"，直接把注入改成**先探再补**：
+
+```rust
+// ca_bundle_present(): openat($NR_ROOTFS/etc/ssl/certs/ca-certificates.crt, O_RDONLY)
+// 打不开 → 一个 CA 变量都不注入，让程序自己走默认信任库
+```
+
+真机验证（临时把 rootfs 的 `ca-certificates.crt` 移走再跑，随后立刻恢复）：
+
+| 场景 | 实测 |
+|---|---|
+| A 证书存在 | 5 个变量全部注入，`fopen`/`opendir` 都 OK |
+| B 证书被移走 | 5 个变量**全部 unset**（一个都不注入） |
+| C 恢复后 | 注入回来 |
+| D 文件完好 | `182140 B`，未被破坏 |
+
+意义：以前"缺证书 → 指向一个坏路径 → 报一个谁也看不懂的 TLS 错"这条路，现在**不存在了**。
+代价：每次静态 exec 多一次 `openat`（约 2–3 µs，只在静态目标上）。
+
+### 三、产物
+- loader `32152529…`（含 `ca_bundle_present` 探针）
+- LinuxHub `LOADER_SHA256` / `ASSET_REVISION` 同步（`husk-runtime-static-elf-ca-guard-20261206`）
+- APK 已装到 RMX3357 并复验上面 A/B/C/D 四项

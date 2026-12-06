@@ -10978,6 +10978,38 @@ const STATIC_CA: [(&[u8], bool); 5] = [
 const CA_FILE_SUFFIX: &[u8] = b"/etc/ssl/certs/ca-certificates.crt";
 const CA_DIR_SUFFIX: &[u8] = b"/etc/ssl/certs";
 
+/// 静态目标要不要补 CA：目标证书文件**真的存在**才补。
+///
+/// 现实里 rootfs 可能没装 `ca-certificates`（最小镜像、被裁过的树）。这时硬把
+/// `SSL_CERT_FILE` 指到一个不存在的文件，程序的表现会从「用自己默认的信任库」变成
+/// 「指向一个坏路径」—— 更难查，而且比不注入更糟。所以注入前先 openat 探一下。
+unsafe fn ca_bundle_present(root_real: &[u8], suffix: &[u8]) -> bool {
+    let mut buf = [0u8; 512];
+    let n = root_real.len() + suffix.len();
+    if n + 1 > buf.len() {
+        return false;
+    }
+    core::ptr::copy_nonoverlapping(root_real.as_ptr(), buf.as_mut_ptr(), root_real.len());
+    core::ptr::copy_nonoverlapping(
+        suffix.as_ptr(),
+        buf.as_mut_ptr().add(root_real.len()),
+        suffix.len(),
+    );
+    buf[n] = 0;
+    let fd = syscall4(
+        SYS_OPENAT,
+        AT_FDCWD as usize,
+        buf.as_ptr() as usize,
+        O_RDONLY0 as usize,
+        0,
+    );
+    if fd < 0 {
+        return false;
+    }
+    syscall4(SYS_CLOSE, fd as usize, 0, 0, 0);
+    true
+}
+
 /// `STATIC_CA` 里这条是目录还是文件。
 fn ca_is_dir(name: &[u8]) -> bool {
     let mut i = 0usize;
@@ -11144,7 +11176,11 @@ impl ExecEnv {
         // TLS 走的是它自己加载的 libssl/rustls-native-certs，本来就能找到证书。
         let mut ca_name: [Option<&'static [u8]>; STATIC_CA.len()] = [None; STATIC_CA.len()];
         let mut ca_n = 0usize;
-        if static_target && has_source && !root_real.is_empty() {
+        if static_target
+            && has_source
+            && !root_real.is_empty()
+            && ca_bundle_present(root_real, CA_FILE_SUFFIX)
+        {
             let mut k = 0usize;
             while k < STATIC_CA.len() {
                 let name = STATIC_CA[k].0;
