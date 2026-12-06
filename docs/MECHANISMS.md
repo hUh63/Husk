@@ -32,6 +32,7 @@
 | 10 | `ld.so.cache` 重写 | 开 | `rootcache.rs` | 把 guest 的 `ld.so.cache` 交给 glibc，条目路径改写成宿主真实路径 |
 | 11 | fork/exec 语义 | 开 | `lib.rs` `fork`/`dofork` 钩子 | `NR_FORK_DOFORK=0` 可整层回退（归因开关） |
 | 12 | Chromium/Electron 兼容 | 开 | `execpolicy.rs` `chromium_like()` | 按 ELF+同目录特征注入 `--no-sandbox` / `--ozone-platform=wayland` / `--disable-gpu`，子进程按 `--type=` 幂等 |
+| 13 | 静态 ELF 真实路径视图 | 开 | `execpolicy.rs` `static_elf()` + `ExecEnv::prepare` | 没有 `PT_INTERP` 的 ELF 不加载我们，就把它看到的 `HOME`/`XDG_*`/`TMPDIR`/`PWD` 换成 rootfs 真实路径 |
 
 ## 2. 逐条说明
 
@@ -125,6 +126,32 @@
 - Chromium 的两处 `/proc` 事故已经修：`/proc/<pid>/status` 曾被错开成 O_RDWR memfd；
   `openat(proc_fd,"self/fd/")` 曾被 dirfd 逃逸防护误拒（LEDGER §47）。
 
+### 2.9 静态 ELF：真实路径视图（FACT 定位，修复待真机验收）
+
+静态程序不加载 `libld.so`，GOT 槽位和 libc 折返一条都碰不到，**路径原样进内核**。这不是某个应用
+的毛病，`busybox-static`、部分 Go/Rust 单文件 CLI 都一样。
+
+实测（PLE110 / Android 16，`/usr/lib/chatgpt/resources/codex`，287 MB 静态 Rust 二进制）：
+
+```
+mkdirat(AT_FDCWD, "/home/husk/.codex", 0777) = -1 ENOENT
+mkdirat(AT_FDCWD, "/home",             0777) = -1 EROFS      ← Android 的 / 是只读挂载
+```
+
+于是它的 sqlite 状态初始化失败，ChatGPT 桌面端直接 `bootstrap failed to start the main app`。
+`--no-sandbox` 与这条无关（不带是 SIGTRAP，带了也救不了静态路径）。
+
+规则（通用，不是任何应用的特判）：
+
+- 判定 `static_elf()`：ELF64 小端、`e_phnum ≤ 512`、**遍历程序头没有 `PT_INTERP`**；读失败/格式
+  不认识一律 false（fail-open，按动态处理）。
+- 处理：`ExecEnv::prepare(envp, static_target)` 把 `HOME` / `CODEX_HOME` / `XDG_CONFIG_HOME` /
+  `XDG_DATA_HOME` / `XDG_CACHE_HOME` / `XDG_STATE_HOME` / `TMPDIR` / `PWD` 这几个**绝对 guest 路径**
+  加上 `$NR_ROOTFS` 前缀（已经是真实路径的不重复加）。动态程序的 envp 一个字节不动。
+- 账：`static-elf|real-paths|<path>` 写进 `tmp/nr-execpolicy.log`；`NR_EXEC_POLICY_OFF=1` 整层可关。
+- **边界**：静态程序硬编码 `/usr/lib/xxx` 这类绝对路径时这条救不了；Android 侧直接 exec、
+  完全没经过加载器的进程也不在覆盖范围内。
+
 ## 3. 环境开关全表（改行为前先看这里）
 
 | 变量 | 默认 | 作用 | 备注 |
@@ -167,6 +194,7 @@
 | GPU 硬解 / VA-API | `vainfo` SIGSEGV，Chromium 走 `--disable-gpu` | LIMITATIONS |
 | Chromium 长尾 | 真实网络网页、登录态、多标签、renderer 长稳、输入法/剪贴板/文件选择器 | §47 |
 | 远程桌面 | 双鼠标、鼠标移出卡死、小窗花屏（LinuxHub/HuskWD 侧） | §43 §45 |
+| 静态 ELF 规则 | 代码已写、loader 编译通过（`a1219915…`），**新包真机未验** | §51 |
 
 ## 6. 真机验证通道（RMX3357）
 

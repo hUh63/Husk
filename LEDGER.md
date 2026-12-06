@@ -2011,3 +2011,53 @@ overlay 槽采到 page 的黑底⇒黑板，两条都真机试过。要真折射
 2. 给 `pdc_get/pdc_put` 加计数（命中/未命中/键不匹配），看 2.2 条 `readlinkat` 从哪来。
 3. 若快路能对 follow 安全地开（键改成「父目录解析后句柄 + 最后一段」并校验 symlink），
    再评估 LibreOffice 回归；不行就只在 `lstat` 上留 5×，`stat` 认 1.76×。
+
+## §51 2026-12-06 · 静态 ELF 盲区：ChatGPT 桌面端起不来（通用规则已落地，待新包验收）
+
+### 现象（USER_STATED + FACT）
+
+PLE110（SM8735 / Android 16 / `com.linuxhub.myth` 202）上 ChatGPT 桌面端
+（`chatgpt` 26.1201.41126，Electron）点开就半屏 + 错误框，终端里是
+`early-bootstrap-*.js` 的 `bootstrap-import-main` 栈。用户已带 `--no-sandbox`：
+不带是 SIGTRAP，带了仍然失败——所以不是沙箱问题。
+
+### 根因（FACT，strace + readelf）
+
+```
+$ readelf -d /usr/lib/chatgpt/resources/codex
+There is no dynamic section in this file.          ← 静态链接，287,913,376 B
+$ strace -f /usr/lib/chatgpt/resources/codex --version
+mkdirat(AT_FDCWD, "/home/husk/.codex", 0777) = -1 ENOENT
+mkdirat(AT_FDCWD, "/home/husk",        0777) = -1 ENOENT
+mkdirat(AT_FDCWD, "/home",             0777) = -1 EROFS     ← Android 的 / 只读
+```
+
+codex 的 app-server 是 ChatGPT 启动必备的 stdio 子进程，它的 sqlite 状态初始化落在
+`$HOME/.codex` 上；路径没有翻译（静态程序里没有我们的代码），于是 EROFS →
+`Codex app-server process closed (code=1)` → `Desktop bootstrap failed to start the main app`。
+
+### 修法（通用规则，无应用特判）
+
+1. `execpolicy::static_elf()`：ELF64 LE + 程序头无 `PT_INTERP` ⇒ 静态；读失败或格式不认识一律
+   fail-open 返回 false。
+2. `ExecEnv::prepare(envp, static_target)`：命中静态时把 `HOME` / `CODEX_HOME` /
+   `XDG_CONFIG_HOME` / `XDG_DATA_HOME` / `XDG_CACHE_HOME` / `XDG_STATE_HOME` / `TMPDIR` / `PWD`
+   里**绝对 guest 路径**的值加上 `$NR_ROOTFS` 前缀；已经是真实路径的跳过。动态程序 envp 不动。
+3. 记账：`static-elf|real-paths|<path>` → `tmp/nr-execpolicy.log`；`NR_EXEC_POLICY_OFF=1` 可整层关。
+4. 调用点从 `ExecEnv::prepare` 之前挪到 `abs_guest()` 之后，这样才拿得到 exec 目标路径。
+
+### 验证
+
+- **手工口径已通（FACT）**：`HOME=<rootfs 真实路径>` 启动后 `codex-cli 0.174.0-alpha.17` rc=0，
+  警告消失；整端到端 `setsid` 启动后 9 个进程、`window main frame finished`、
+  `AppServerConnection` 真实路由 `account/read` / `config/read` / `getAuthStatus`，无
+  `bootstrap failed`、无 EROFS。
+- **新 loader（`a1219915…`）编译通过**，APK 已重打（`app-release.apk`），
+  **规则本身在新包上的真机验证 = NOT VERIFIED**（等覆盖安装后复跑上面两条）。
+
+### 边界（写清楚）
+
+- 静态程序硬编码 `/usr/lib/…` 这类绝对路径时，这条规则救不了；只能靠它自己的配置项
+  （ChatGPT 正好有 `CODEX_HOME`）或换动态版本。
+- Android 侧直接 exec、完全不经过加载器的进程，不在覆盖范围内（没有拦截点）。
+- 不做 seccomp/SIGSYS 或 ptrace 拦截：项目硬约束禁止把 syscall 拦截当常规执行路径。

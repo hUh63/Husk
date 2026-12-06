@@ -11026,13 +11026,27 @@ unsafe fn self_env_value(name: &[u8]) -> Option<&'static [u8]> {
     None
 }
 
+/// `sr_name` 里有没有这个名字（静态 ELF 真实路径视图用过的那几个）。
+unsafe fn static_name_hit(names: &[Option<&'static [u8]>], name: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < names.len() {
+        if let Some(n) = names[i] {
+            if n == name {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 struct ExecEnv {
     ptrs: *mut *const CChar,
     strings: *mut u8,
 }
 
 impl ExecEnv {
-    unsafe fn prepare(envp: *const *const CChar) -> ExecEnv {
+    unsafe fn prepare(envp: *const *const CChar, static_target: bool) -> ExecEnv {
         let source = if envp.is_null() {
             environ as *const *const CChar
         } else {
@@ -11054,6 +11068,40 @@ impl ExecEnv {
             }
             if source_n >= 4096 {
                 return no_augment;
+            }
+        }
+        // 静态 ELF 的「真实路径视图」。
+        //
+        // 静态程序不加载我们，路径原样进内核（见 execpolicy::static_elf 的实测）。
+        // 把它的 HOME / XDG_* / TMPDIR / PWD 换成 rootfs 的真实路径之后，它看到的
+        // 每个路径都真的存在，不需要翻译。动态程序的 envp 一个字节都不动。
+        // 已经是真实路径（以 ROOT_REAL 开头）的值原样保留，不重复加前缀。
+        const STATIC_REAL: [&[u8]; 8] = [
+            b"HOME",
+            b"CODEX_HOME",
+            b"XDG_CONFIG_HOME",
+            b"XDG_DATA_HOME",
+            b"XDG_CACHE_HOME",
+            b"XDG_STATE_HOME",
+            b"TMPDIR",
+            b"PWD",
+        ];
+        let mut sr_name: [Option<&'static [u8]>; STATIC_REAL.len()] = [None; STATIC_REAL.len()];
+        let mut sr_val: [Option<&'static [u8]>; STATIC_REAL.len()] = [None; STATIC_REAL.len()];
+        let mut sr_n = 0usize;
+        let root_real: &[u8] = core::slice::from_raw_parts(ROOT_REAL.as_ptr(), ROOT_REAL_LEN);
+        if static_target && has_source && !root_real.is_empty() {
+            let mut k = 0usize;
+            while k < STATIC_REAL.len() {
+                if let Some(v) = env_lookup_list(source, STATIC_REAL[k]) {
+                    let real_already = v.len() > root_real.len() && v[..root_real.len()] == *root_real;
+                    if !v.is_empty() && v[0] == b'/' && !real_already {
+                        sr_name[sr_n] = Some(STATIC_REAL[k]);
+                        sr_val[sr_n] = Some(v);
+                        sr_n += 1;
+                    }
+                }
+                k += 1;
             }
         }
         let slot_n = gpuenv::count();
@@ -11147,7 +11195,18 @@ impl ExecEnv {
             i += 1;
         }
 
-        let out_n = kept_n + append_n + prop_n;
+        let mut i = 0usize;
+        while i < sr_n {
+            let name = sr_name[i].unwrap_or(&[]);
+            let v = sr_val[i].unwrap_or(&[]);
+            match strings_len.checked_add(name.len() + 1 + root_real.len() + v.len() + 1) {
+                Some(t) => strings_len = t,
+                None => return no_augment,
+            }
+            i += 1;
+        }
+
+        let out_n = kept_n + append_n + prop_n + sr_n;
         let Some(ptr_bytes) = out_n.checked_add(1).and_then(|n| n.checked_mul(8)) else {
             return no_augment;
         };
@@ -11174,8 +11233,10 @@ impl ExecEnv {
             match gpu_env_rule(name) {
                 Some((gpuenv::FORCE | gpuenv::HIDE, _, _)) => {}
                 _ => {
-                    *ptrs.add(out_i) = entry;
-                    out_i += 1;
+                    if !static_name_hit(&sr_name[..sr_n], name) {
+                        *ptrs.add(out_i) = entry;
+                        out_i += 1;
+                    }
                 }
             }
             i += 1;
@@ -11223,6 +11284,25 @@ impl ExecEnv {
                 *ptrs.add(out_i) = p as *const CChar;
                 out_i += 1;
             }
+            i += 1;
+        }
+        i = 0;
+        while i < sr_n {
+            let name = sr_name[i].unwrap_or(&[]);
+            let v = sr_val[i].unwrap_or(&[]);
+            let p = strings.add(str_i);
+            core::ptr::copy_nonoverlapping(name.as_ptr(), p, name.len());
+            str_i += name.len();
+            *strings.add(str_i) = b'=';
+            str_i += 1;
+            core::ptr::copy_nonoverlapping(root_real.as_ptr(), strings.add(str_i), root_real.len());
+            str_i += root_real.len();
+            core::ptr::copy_nonoverlapping(v.as_ptr(), strings.add(str_i), v.len());
+            str_i += v.len();
+            *strings.add(str_i) = 0;
+            str_i += 1;
+            *ptrs.add(out_i) = p as *const CChar;
+            out_i += 1;
             i += 1;
         }
         *ptrs.add(out_i) = core::ptr::null();
@@ -11360,8 +11440,6 @@ pub unsafe extern "C" fn execve(
     } else {
         path
     };
-    let augmented_env = ExecEnv::prepare(envp);
-    let envp = augmented_env.as_ptr(envp);
     let rfd = rootfd();
     if rfd < 0 {
         return set_errno(13);
@@ -11371,6 +11449,13 @@ pub unsafe extern "C" fn execve(
         Some(n) => n,
         None => return set_errno(36),
     };
+    // 静态 ELF 不加载我们，只能给它真实路径（见 execpolicy::static_elf）。
+    let static_target = execpolicy::static_elf(&gp[..n]);
+    if static_target {
+        execpolicy::log_static(&gp[..n]);
+    }
+    let augmented_env = ExecEnv::prepare(envp, static_target);
+    let envp = augmented_env.as_ptr(envp);
     if n < PATH_MAX {
         exe_publish(&gp[..n]);
     }

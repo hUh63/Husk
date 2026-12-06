@@ -626,6 +626,96 @@ unsafe fn is_elf(guest: &[u8]) -> bool {
     r == 4 && b == *b"\x7fELF"
 }
 
+/// 静态链接的 ELF：是 ELF，但**没有 `PT_INTERP`**。
+///
+/// 为什么单独判定：静态程序不加载 `libld.so`，GOT 槽位和 libc 层的 syscall 折返
+/// 一条都碰不到它，它拿到的 guest 路径原样进内核。实测（PLE110 / Android 16）：
+/// ChatGPT 桌面端自带的 `/usr/lib/chatgpt/resources/codex`（287 MB 静态 Rust
+/// 二进制）启动时依次 `mkdirat("/home/husk/.codex")` → ENOENT、`mkdirat("/home")`
+/// → EROFS（Android 的 `/` 是只读挂载），于是它的 sqlite 状态初始化失败，
+/// 桌面端直接 "bootstrap failed to start the main app"。
+///
+/// 这里只做**判定**：命中后由 `ExecEnv::prepare` 给它一套真实路径，
+/// 而不是给某个应用写特判。
+///
+/// 保守取值，全部 fail-open（判不出来就返回 false，按动态程序处理）：
+/// 只认 64 位小端 ELF；`e_phnum` 上限 512；读失败一律 false。
+pub unsafe fn static_elf(guest: &[u8]) -> bool {
+    if guest.is_empty() || guest.len() + 1 >= PATH_MAX {
+        return false;
+    }
+    let mut pz = [0u8; PATH_MAX];
+    pz[..guest.len()].copy_from_slice(guest);
+    pz[guest.len()] = 0;
+    let mut gp = [0u8; PATH_MAX];
+    let n = match crate::abs_guest_raw(pz.as_ptr() as *const CChar, &mut gp) {
+        Some(n) => n,
+        None => return false,
+    };
+    let mut real = [0u8; PATH_MAX];
+    let rn = match crate::mnt_real_path(&gp[..n], &mut real) {
+        Some(rn) => rn,
+        None => return false,
+    };
+    real[rn] = 0;
+    let fd = crate::syscall4(
+        crate::SYS_OPENAT,
+        crate::AT_FDCWD as usize,
+        real.as_ptr() as usize,
+        0o2000000, // O_RDONLY|O_CLOEXEC
+        0,
+    );
+    if fd < 0 {
+        return false;
+    }
+    let mut h = [0u8; 64];
+    let got = crate::syscall4(
+        crate::SYS_READ,
+        fd as usize,
+        h.as_mut_ptr() as usize,
+        64,
+        0,
+    );
+    if got != 64 || h[0..4] != *b"\x7fELF" || h[4] != 2 || h[5] != 1 {
+        crate::syscall4(crate::SYS_CLOSE, fd as usize, 0, 0, 0);
+        return false;
+    }
+    let phoff = u64::from_le_bytes([
+        h[0x20], h[0x21], h[0x22], h[0x23], h[0x24], h[0x25], h[0x26], h[0x27],
+    ]);
+    let phentsize = u16::from_le_bytes([h[0x36], h[0x37]]) as usize;
+    let phnum = u16::from_le_bytes([h[0x38], h[0x39]]) as usize;
+    if phentsize < 4 || phnum == 0 || phnum > 512 {
+        crate::syscall4(crate::SYS_CLOSE, fd as usize, 0, 0, 0);
+        return false;
+    }
+    let mut has_interp = false;
+    let mut i = 0usize;
+    while i < phnum {
+        let off = phoff as usize + i * phentsize;
+        let mut t = [0u8; 4];
+        let r = crate::syscall4(
+            crate::SYS_PREAD64,
+            fd as usize,
+            t.as_mut_ptr() as usize,
+            4,
+            off,
+        );
+        if r == 4 && t == [3, 0, 0, 0] {
+            has_interp = true;
+            break;
+        }
+        i += 1;
+    }
+    crate::syscall4(crate::SYS_CLOSE, fd as usize, 0, 0, 0);
+    !has_interp
+}
+
+/// 命中静态 ELF 时留一条账，bisect 的时候最想知道的就是"这条有没有生效"。
+pub unsafe fn log_static(guest: &[u8]) {
+    exec_log(&[b"static-elf", b"real-paths", guest]);
+}
+
 /// 这个二进制是不是 Chromium 系（Chrome / Chromium / Electron 应用）。
 unsafe fn chromium_like(guest_path: &[u8]) -> bool {
     let base = basename(guest_path);
