@@ -2254,3 +2254,136 @@ Android app seccomp 下不可用，且**无解**（除非改二进制本身）�
 - loader `32152529…`（含 `ca_bundle_present` 探针）
 - LinuxHub `LOADER_SHA256` / `ASSET_REVISION` 同步（`husk-runtime-static-elf-ca-guard-20261206`）
 - APK 已装到 RMX3357 并复验上面 A/B/C/D 四项
+
+## §56 2026-12-06 · 外部对照（Meapri/android-on-linux，ALR）：路径层几乎不该花钱（**已记录，未开工**）
+
+> 用户要求「先记一下，后续再做」。本节只记录**可执行的结论**，不代表任何代码已改。
+> 来源：`github.com/Meapri/android-on-linux`（MIT）的 `README.md`、`runtime/alr/README.md`、
+> `docs/architecture.md`、`docs/alr-execution-backend-spec.md`、`docs/PERFORMANCE.md`（2026-12-06 拉取）。
+
+### 56.1 它的引擎（FACT，读文档）
+
+- `execve(<rootfs>/lib/ld-linux-aarch64.so.1 --preload libalr_preload.so <prog>)`：内核执行 guest，**不做 in-process 映射**。
+- 路径虚拟化 = glibc `LD_PRELOAD` 的**字符串前缀重写**，不逐段解析、不 readlinkat 探测。
+- ptrace 只救 `SIGSYS`（`set_robust_list` 这类 zygote 必杀号），**路径 syscall 永不进 ptrace**；
+  验收每次打印 `path_traps=0 syscall_stops=0` 当不变量。
+
+### 56.2 为什么快：99.7% 的路径调用不用干活（FACT，他们的 M8）
+
+`git status` 1 万文件，路径调用 **9,912 次**：直接放行 **9,886（99.7%，相对路径，首字节检查即返回）**、
+真正重写 **26（0.26%）**；路径层总成本 **≈40 µs**，占该次 49 ms 的 **0.08%**。
+
+他们的端到端数字（同机同版本对照，warmup 丢弃、取中位数并给 `[min-max]`）：
+
+| 工作负载 | native | ALR | proot-distro |
+|---|---|---|---|
+| `git status` 10k 文件 | 33 ms | **36 ms** | 930 ms（25.8×） |
+| `/bin/true` 启动 ×9 | 24 ms | **28 ms** | 304 ms（10.9×） |
+| `npm ci` 105 包 | — | **2.0 s** | 6.3 s（3.12×） |
+
+注意他们的自曝：exec 吞吐在同机同二进制上会在 **330 ↔ 707 /s** 之间飘（刚装完 96 个包时最慢）。
+**设备状态对 exec 类测量影响极大，我们以后测必须记录设备状态。**
+
+### 56.3 我们的账（FACT，§50 实测）与差距定位
+
+每次 `stat` ≈ **14.6 条 syscall**：`gettid` 2.7 / `openat` 2.2 / `readlinkat` **2.2**（448 次里 415 条 EINVAL）/
+`close` 2.5 / `fstat` 2.0 / `fcntl` 1.8。**每个路径组件都是「先 readlinkat 探软链 → 再 openat 拿 fd」。**
+
+→ 结论（INFERENCE）：5× 丢掉的原因**不是缓存命中率，是解析模型**。缓存是在逐段解析外面加了一层记忆，
+解析本身一条没少。ALR 的模型是「绝大多数路径根本不解析」。
+
+### 56.4 可落地的四条（按性价比，尚未动工）
+
+1. **相对路径快路**：`path[0] != '/'` 且不含 `..` 且 dirfd 在 guest 树内 → 直接 `fstatat(dirfd, path)` 一次。
+   目标：每条 stat 从 14.6 条 syscall 降到 2–3 条。
+2. **砍掉 readlinkat 探测**：用 `fstatat(AT_SYMLINK_NOFOLLOW)` 的 `st_mode` 判 `S_IFLNK`，别先 readlinkat。
+3. **绝对路径：前缀重写 + 单次内核解析**，配「该子树无绝对软链」的负缓存（键=目录 inode/generation），
+   命中才走，未命中回落逐段。
+4. **KPI 换成端到端**：`git status` 10k、`/bin/true` 启动、`npm ci`。我们目前只有 µs/stat，
+   既不能对外比较，也反映不了用户体感。
+
+### 56.5 不能照抄的一条（安全边界）
+
+ALR 的 spec 明写 `Host symlinks are not resolved during lexical translation`，并把
+`unsupported host symlink escapes` 列为**已知限制不修**。我们 2026-12-05 在 `b836369` 里
+**顺手把这条堵了**（绝对目标软链不再被内核按宿主根解析）。直接抄 = 重新打开
+`/home/<u>/x -> /etc/passwd` 这条路。折中即 56.4-3 的负缓存。
+
+### 56.6 两个顺带确认的地雷（跟我们下一步强相关）
+
+1. **Ubuntu 26.04 默认 coreutils 换成 uutils（Rust），发裸 `svc`，`LD_PRELOAD` 看不到**——ALR 判「原理上不支持」。
+   对我们更难受：`ls`/`cp`/`mv`/`mkdir` 全绕路径层。**若升 26.04，必须保留 GNU coreutils。**
+2. **静态 musl（如 `codex`）在 ALR 上「能跑但无路径虚拟化」**——与 §51 我们独立撞到的是同一堵墙。
+   两家各自确认：静态 ELF 只保路径与证书，不保语义。
+
+### 56.7 不抄的部分
+
+它的 GPU 是「app 内 bionic 合成器 + GLES 命令环 + AHB 零拷贝」= B 类方案，跑不了 GNOME/KWin；
+我们固定走 A 类（合成器在 guest）。其 PERFORMANCE 也自标「GPU 数字来自旧引擎，新引擎未重测」——
+这条纪律值得抄：**引擎换了，旧数字作废。**
+
+### 56.8 开工前的唯一前置测量
+
+**guest 内路径调用的绝对/相对比例**。相对占大头 → 收益在 1、2 条；绝对占大头（桌面/Electron 大量
+`/usr/lib/…`、`/proc/…`，很可能远高于 0.26%）→ 大头在 3 条。加个计数器开关，跑一次
+`git status` + 一次冷启动桌面即可出数。
+
+**状态：NOT STARTED（用户要求后续再做）。**
+
+---
+
+## §57 2026-12-06 · 第二个桌面（KDE / verse）的决策记录（**已定方向，未开工**）
+
+> 用户已拍板：**要 A —— 真 Plasma 会话，吃它的面板和动效**，不接受「KDE 应用挂 GNOME」或
+> 「Plasma 挂 mutter」这类近似物。
+
+### 57.1 上游现状（FACT，2026-12-06 拉 `SuperTurtleDev/anland`）
+
+```
+producers/kde/anland_backend/src/backends/anland/     ← KWin 后端源码（~20 文件）
+   anland_backend.cpp 60KB / anland_egl_backend.cpp 25KB / anland_output.cpp
+   anland_input.cpp / anland_text_input.cpp / anland_color.cpp / anland_hdr_gain.h …
+producers/kde/{ubuntu2604_v5,Debian13_v5,Fedora43/44/45_v5,Arch_v5}/
+   kwin.patch(6–8KB, 只改 itemrenderer_opengl.cpp + pointer_input.h) / xwayland.patch
+   build.sh（apt-get source kwin → 打补丁 → 出同名 .deb）/ startup.sh
+```
+
+- `kwin_wayland` **直接就是顶层合成器**（`--anland`），没有 weston、没有嵌套 kwin。
+- 合成**始终走 EGL**（上游注释：`Anland always composites client dmabufs through EGL`）→ 动效就在这条链上。
+- 启动契约：`ANLAND_SOCKET`、`ANLAND=1`、`ANLAND_DRM_DEVICE=/dev/dri/renderD128`、
+  `ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1`、`QT_QPA_PLATFORM=wayland`、`XDG_CURRENT_DESKTOP=KDE`（**漏了 portal 会回落 gtk → 崩 + 挂 120 s + 黑屏**）、`GALLIUM_DRIVER`/`FD_FORCE_KGSL`（高通）。
+
+### 57.2 真卡点：Ubuntu 变体只有 26.04
+
+补丁写死在 KWin **6.x** API（Debian13/Fedora44-45/Arch 全是 Plasma 6），我们 `HuskRuntime.kt:227`
+是 `check(release == "2.39")` → 只能 24.04（Plasma 5.27 / KWin 5.27）。所以：
+
+| 路线 | 代价 | 判断 |
+|---|---|---|
+| **升 26.04 + 重做 libc 补丁（推荐）** | 一次性补丁点移植；两个桌面都回到上游（上游同时有 `gnome/Ubuntu2604_v5`） | 正上游，KWin 升级不用管 |
+| 24.04 backport KWin 6 后端到 5.27 | 持续维护私有补丁 | 不推荐，等于再造一次 mutter 私有补丁 |
+
+叠加 §56.6-1：**26.04 的 uutils coreutils 必须先换回 GNU coreutils**，否则基础命令绕过路径层。
+
+### 57.3 验收顺序（不许跳）
+
+1. kwin 的 **EGL 后端**能起来（1.2 天玑版就是死在这：`Backend=OpenGL` 时
+   `ZINK: vkGetCalibratedTimestampsEXT failed` → 全黑，最后只能关合成器退 QPainter）。当前 mesa 27.0-devel
+   比当时新，必须重测，不能拿旧结论当定论。
+2. plasmashell + 任务栏 + 开始菜单出来。
+3. 动效真生效（窗口晃动/魔灯拖一次）。
+4. 再谈 App 侧 flavor。
+
+GPU 两条线分开配：高通 `GALLIUM_DRIVER=kgsl` / `FD_FORCE_KGSL=1`（上游默认）；
+**天玑 PanVK+kbase 上游没给 KDE 配方，要自己填。**
+
+### 57.4 工程放置（与 §57 系列的第 1 问对应）
+
+- **一个仓库，不做两个长期分支**（理由：`LOADER_SHA256`/`LIBC_PATCHED_SHA256`/`ASSET_REVISION` 三常量必须同源，
+  分叉必腐；镜像不进 git，`.git` 仅 318 MB，多一张镜像不撑爆仓库）。
+- App 侧：Gradle flavor `myth` / `verse`（两个 applicationId）+ 抽 `DesktopProfile`
+  （现在 GNOME 硬编码 28 文件 201 处：`SYSTEM_IMAGE_ASSET` 单常量、`GnomeDesktopCompatibility.kt`、session 脚本里的 `gnome-shell`）。
+- 呈现侧：`husk-wd/src/protocol/producers/kde/`，与 `producers/gnome/` 平行。
+- 运行时侧：Husk 不动（KDE 与 GNOME 对 loader 无差别）。
+
+**状态：NOT STARTED。**
