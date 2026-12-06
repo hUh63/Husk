@@ -10955,6 +10955,41 @@ const PROPAGATE: [&[u8]; 6] = [
     b"NR_PERF_CACHE",
 ];
 
+/// 静态 ELF（不经过加载器、由内核直接 exec 的那类程序）**拿不到系统 CA 证书**。
+///
+/// ChatGPT 桌面端的 `resources/codex` 就是静态 ELF + rustls：它按 `/etc/ssl/certs`、
+/// `/etc/pki/tls` 去找信任锚，而 Android 上这些路径都不存在（Android 的证书在
+/// `/system/etc/security/cacerts`），于是**每一个** HTTPS 请求都以
+/// `error sending request` 失败 —— 上层看到的就是「重连中 / waiting for network」。
+///
+/// 误判成本极高：同一个地址用 curl（动态程序，走 openssl-probe，能找到 rootfs 的
+/// 证书）是 200，于是很容易被当成"网络问题 / 密钥问题 / base_url 写错"。
+///
+/// 实测（PLE110，SM8735）：只补 `SSL_CERT_FILE=<rootfs>/etc/ssl/certs/ca-certificates.crt`
+/// 之后，同一份二进制立刻正常回话（`tokens used 922` / `OK`）。这里把几个常见
+/// 查找变量一起补上，覆盖 rustls-native-certs / openssl-probe / python-requests / curl。
+const STATIC_CA: [(&[u8], bool); 5] = [
+    (b"SSL_CERT_FILE", false),
+    (b"SSL_CERT_DIR", true),
+    (b"CODEX_CA_CERTIFICATE", false),
+    (b"REQUESTS_CA_BUNDLE", false),
+    (b"CURL_CA_BUNDLE", false),
+];
+const CA_FILE_SUFFIX: &[u8] = b"/etc/ssl/certs/ca-certificates.crt";
+const CA_DIR_SUFFIX: &[u8] = b"/etc/ssl/certs";
+
+/// `STATIC_CA` 里这条是目录还是文件。
+fn ca_is_dir(name: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < STATIC_CA.len() {
+        if STATIC_CA[i].0 == name {
+            return STATIC_CA[i].1;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// 本进程**初始**环境的一份快照，来自内核的 `/proc/self/environ`。
 ///
 /// 为什么不只用 `environ` / `boot::envp()`：实测两者在 exec 钩子里都拿不到值
@@ -11094,12 +11129,28 @@ impl ExecEnv {
             let mut k = 0usize;
             while k < STATIC_REAL.len() {
                 if let Some(v) = env_lookup_list(source, STATIC_REAL[k]) {
-                    let real_already = v.len() > root_real.len() && v[..root_real.len()] == *root_real;
+                    let real_already =
+                        v.len() > root_real.len() && v[..root_real.len()] == *root_real;
                     if !v.is_empty() && v[0] == b'/' && !real_already {
                         sr_name[sr_n] = Some(STATIC_REAL[k]);
                         sr_val[sr_n] = Some(v);
                         sr_n += 1;
                     }
+                }
+                k += 1;
+            }
+        }
+        // 静态 ELF 的 CA 证书（见 STATIC_CA）。只在静态目标上补：动态程序的
+        // TLS 走的是它自己加载的 libssl/rustls-native-certs，本来就能找到证书。
+        let mut ca_name: [Option<&'static [u8]>; STATIC_CA.len()] = [None; STATIC_CA.len()];
+        let mut ca_n = 0usize;
+        if static_target && has_source && !root_real.is_empty() {
+            let mut k = 0usize;
+            while k < STATIC_CA.len() {
+                let name = STATIC_CA[k].0;
+                if !env_has_name(source, name) {
+                    ca_name[ca_n] = Some(name);
+                    ca_n += 1;
                 }
                 k += 1;
             }
@@ -11140,7 +11191,7 @@ impl ExecEnv {
                 k += 1;
             }
         }
-        if slot_n == 0 && prop_all_none {
+        if slot_n == 0 && prop_all_none && sr_n == 0 && ca_n == 0 {
             return no_augment;
         }
 
@@ -11182,6 +11233,22 @@ impl ExecEnv {
             i += 1;
         }
 
+        let mut ca_len_n = 0usize;
+        i = 0;
+        while i < ca_n {
+            let name = ca_name[i].unwrap_or(&[]);
+            let suffix = if ca_is_dir(name) {
+                CA_DIR_SUFFIX
+            } else {
+                CA_FILE_SUFFIX
+            };
+            match strings_len.checked_add(name.len() + 1 + root_real.len() + suffix.len() + 1) {
+                Some(t) => strings_len = t,
+                None => return no_augment,
+            }
+            ca_len_n += 1;
+            i += 1;
+        }
         let mut prop_n = 0usize;
         i = 0;
         while i < PROPAGATE.len() {
@@ -11206,7 +11273,7 @@ impl ExecEnv {
             i += 1;
         }
 
-        let out_n = kept_n + append_n + prop_n + sr_n;
+        let out_n = kept_n + append_n + prop_n + sr_n + ca_len_n;
         let Some(ptr_bytes) = out_n.checked_add(1).and_then(|n| n.checked_mul(8)) else {
             return no_augment;
         };
@@ -11299,6 +11366,29 @@ impl ExecEnv {
             str_i += root_real.len();
             core::ptr::copy_nonoverlapping(v.as_ptr(), strings.add(str_i), v.len());
             str_i += v.len();
+            *strings.add(str_i) = 0;
+            str_i += 1;
+            *ptrs.add(out_i) = p as *const CChar;
+            out_i += 1;
+            i += 1;
+        }
+        i = 0;
+        while i < ca_n {
+            let name = ca_name[i].unwrap_or(&[]);
+            let suffix = if ca_is_dir(name) {
+                CA_DIR_SUFFIX
+            } else {
+                CA_FILE_SUFFIX
+            };
+            let p = strings.add(str_i);
+            core::ptr::copy_nonoverlapping(name.as_ptr(), p, name.len());
+            str_i += name.len();
+            *strings.add(str_i) = b'=';
+            str_i += 1;
+            core::ptr::copy_nonoverlapping(root_real.as_ptr(), strings.add(str_i), root_real.len());
+            str_i += root_real.len();
+            core::ptr::copy_nonoverlapping(suffix.as_ptr(), strings.add(str_i), suffix.len());
+            str_i += suffix.len();
             *strings.add(str_i) = 0;
             str_i += 1;
             *ptrs.add(out_i) = p as *const CChar;

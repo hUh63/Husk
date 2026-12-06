@@ -669,13 +669,7 @@ pub unsafe fn static_elf(guest: &[u8]) -> bool {
         return false;
     }
     let mut h = [0u8; 64];
-    let got = crate::syscall4(
-        crate::SYS_READ,
-        fd as usize,
-        h.as_mut_ptr() as usize,
-        64,
-        0,
-    );
+    let got = crate::syscall4(crate::SYS_READ, fd as usize, h.as_mut_ptr() as usize, 64, 0);
     if got != 64 || h[0..4] != *b"\x7fELF" || h[4] != 2 || h[5] != 1 {
         crate::syscall4(crate::SYS_CLOSE, fd as usize, 0, 0, 0);
         return false;
