@@ -2093,3 +2093,26 @@ $ grep chatgpt tmp/nr-execpolicy.log
 
 出厂口径：loader `6ab9206b…`；LinuxHub 的 `LOADER_SHA256` 已同步更新（**这一条是关键：
 loader 哈希写死在 APK 里，只换 assets 不改常量，应用会认为"已装好"而继续跑旧 loader**）。
+
+## §52 2026-12-06 · v0.0.40 资产刷新（版本号不变，commit `b140b49`）
+
+用户要求「把这两条通用规则推上 0.0.40，不改版本号」。做法：重打二进制资产并覆盖同名 release 资产。
+
+| 资产 | 大小 | sha256 | 说明 |
+|---|---:|---|---|
+| `husk-arm64.tar.gz` | 15,851,920 | `4f02fedb de5a14f1…` | 由 `make dist` 重打，内含 loader `6ab9206b…` |
+| `husk-loader-0.0.40-aarch64.tar.gz` | 241,990 | `749a0337 ce199739…` | 结构不变（RUNTIME-IDENTITY / INSTALL.txt / libld.so / SHA256SUMS），INSTALL.txt 追加两节 |
+| `husk-0.0.40-source.tar.gz` | 142,607,640 | `57ea72bc…`（未变） | 仍对应 tag 提交 `3c5161f`；两条改动的源码在 `main@b140b49` |
+
+`RUNTIME-IDENTITY` 由 `make dist` 重新生成：`commit=b140b493e835 / version=0.0.40 /
+loader_sha256=6ab9206b…`。release 正文追加了「2026-12-06 资产刷新」说明。
+
+**LinuxHub 侧同步（关键，别再踩）**：`HuskRuntime.kt` 的 `LOADER_SHA256` 必须跟 loader 一起改。
+它写死在 APK 里，`ensureInstalled()` 只比较「设备上的文件 hash == 这个常量」，只换 assets 不改常量
+= 应用认为已装好、继续跑旧 loader（这次就是这么绕了一圈）。本次已改
+`553be72a… → a1219915… → 6ab9206b…`，`ASSET_REVISION` 同步改为
+`husk-runtime-static-elf-and-pak-marker-20261206`。
+
+**初始化会话**：`ensureInstalled()` 在每次会话/初始化开始时跑，按 `LOADER_SHA256` 决定是否从
+assets 重新解包，因此全新初始化拿到的就是 `6ab9206b…`（INFERENCE，来自代码路径；下一次
+全新初始化时按 §49 的方式复验一条 `static-elf|real-paths|<path>` 即可闭环）。
