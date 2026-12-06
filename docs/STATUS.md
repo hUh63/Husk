@@ -71,7 +71,7 @@ socket”两件事上，不是硬件坏了：
 | 中文默认值 | 已验证 | 未显式设置 locale 时默认 `zh_CN.UTF-8`；显式英文值保留 |
 | GPU 默认值 | 已验证 | loader 从 `/etc/husk/gpu-env` 注入 ICD、Zink 和 GLES 设置；按芯片补丁走 `CHIP_PATCHES` |
 | 桌面会话（WD） | 两芯片已验证 | GNOME 46 + mutter 以 WD 后端在两条参考机上跑桌面：Adreno 825 2362×1080、动效在 GPU 上；Mali-G77 2400×1080、60.69 fps、连续 30 分钟、Xwayland 与输入/剪贴板正常（HuskWD evidence 378–380）。见 §5.2b |
-| 路径层缓存 | 已验证（0.0.40） | 三层（cwd / fd→路径 / 父目录 fd）+ 挂载表节流，位掩码 `NR_PERF_CACHE`；`stat` × 20,000 由 19.13 µs 降到 3.77 µs（RMX3357）、22.73 → 15.67 µs（PLE110）。默认 0，宿主预热后发 7 |
+| 路径层缓存 | 已验证（0.0.40） | 三层（cwd / fd→路径 / 父目录 fd）+ 挂载表节流，位掩码 `NR_PERF_CACHE`；`stat` × 20,000 本机复测 23.63 → 13.39 µs（1.76×，RMX3357 出厂 loader）、22.73 → 15.67 µs（PLE110）；12-03 记的 5.1× 同机未复现。默认 0，宿主预热后发 7 |
 | exec 策略注入 | 已验证（0.0.40） | `execpolicy.rs` 在 `execve` 注入沙箱 / Firefox 参数，按 `--type=` 判幂等；`env -i` 清空环境后子进程不再被 seccomp 打死 |
 | Chromium 系 | 已验证（0.0.40，三条） | Chromium 150 headless 5/5 `RC=0` 且真窗口上屏、本地 JS/中文正常；VSCode 1.149 编辑+终端；Claude Desktop 18.35 进登录页。GPU 仍 `--disable-gpu` |
 

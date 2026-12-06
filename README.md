@@ -350,7 +350,7 @@ docs/design/evidence/    每个结论对应的设备原始输出
 | 桌面音频双向（两芯片） | `pw-top` R 2052 帧 quantum、ERR 0，麦克风回环 peak 413 | HuskWD `385` |
 | 音视频同步 | 端到端 ~107 ms，全程无累积漂移；残留 90 ms 是 HAL 地板 | HuskWD `386` |
 | 浏览器内视频 | Firefox 161 上 H.264 / VP9 都出画 | HuskWD `384` + Linuxhub `388` |
-| 路径缓存三层（0.0.40） | `stat` × 20,000：RMX3357 19.13 → **3.77 µs**（5.1×）；PLE110 22.73 → **15.67 µs**（1.45×） | `bench-20261202-interception` + 2026-12-06 复测 |
+| 路径缓存三层（0.0.40） | `stat` × 20,000：RMX3357 出厂 loader **23.63 → 13.39 µs（1.76×）**；PLE110 22.73 → **15.67 µs**（1.45×）。12-03 的 19.13 → 3.77 µs（5.1×）同机未复现，待查 | `docs/BENCHMARKS.md` 本机复测节 |
 | 冷启动 139（0.0.40） | 全新初始化后连续 3 次冷启动未复现；`stat` 走预热路径（`NR_PERF_CACHE=7`） | Linuxhub `docs/performance/path-shim.md`、总账 2026-12-05 |
 | Chromium / Electron（0.0.40） | Chromium 150 headless 5/5 `RC=0` 且真窗口上屏；VSCode 编辑+终端；Claude Desktop 进登录页 | `395-electron-fork-forkpty-20261206` / `396-chromium-locale-fd-race-20261206` |
 

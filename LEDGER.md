@@ -1922,3 +1922,59 @@ overlay 槽采到 page 的黑底⇒黑板，两条都真机试过。要真折射
 
 - 门禁 A 整套没有在 0.0.40 树上重跑（跑的是 §0.3 那几条线）。
 - Chromium 系的真实网络、登录态、多标签、长稳、输入法/剪贴板仍待验；GPU 仍走 `--disable-gpu`。
+
+## §49 2026-12-06 · 天玑 RMX3357 回归复测：缓存 1.76×，5.1× 未复现
+
+### 环境（FACT）
+
+| 项 | 值 |
+|---|---|
+| 设备 | `UKHMMB8PYTGECMNV` RMX3357 / MT6893 / Mali-G77 MC9 / Android 13 / 4K 页 |
+| 包 | `com.linuxhub.myth` 202 / Myth-Zeus（debug 同包名覆盖安装，容器数据未丢） |
+| guest | Ubuntu 24.04 rootfs，全新初始化（`username=qwer`、`gpuProfile=mediatek`，08:36–08:40） |
+| loader | `553be72a…`（1,398,272 B，与 0.0.40 出厂同值） |
+| guest 执行通道 | `content call … --method execute`（封装 `/tmp/gexec.sh`）；该通道不含 `DISPLAY`/`WAYLAND_DISPLAY` |
+
+### 冷启动 3 次（FACT）
+
+| # | `gnome-shell` | 用时 | 139 |
+|---|---|---|---|
+| 1 | 2 | 14 s | 0 |
+| 2 | 3 | 13 s | 0 |
+| 3 | 2 | 14 s | 0 |
+
+截屏正常：GNOME 46、中文、Dock、桌面图标、Husk 壁纸。会话内 `NR_PERF_CACHE=7`、无
+`husk-cache-flags.txt`，走的是宿主预热路径而不是调试覆盖。
+
+### 缓存复测（`stat` × 20,000，3 轮取最小，FACT）
+
+- `NR_PERF_CACHE=0` → **23.63 µs**（25.57 / 23.90 / 23.63）
+- `NR_PERF_CACHE=7` → **13.39 µs**（16.38 / 13.39 / 13.47）= **1.76×**
+- 逐层（桌面开着，绝对值偏高、层次有效）：`0`→28.84、`1`→15.76、`2`→15.63、`4`→16.46、`7`→15.99 µs
+- `strace -c`（×2,000）：每条 `stat` 从 **≈27 条 syscall 降到 ≈16 条**；每个路径组件
+  `readlinkat(fd,"run")=-1 EINVAL` + `openat(O_PATH|O_NOFOLLOW|O_DIRECTORY)`，另有每条
+  `stat` 的 `gettid×2 + dup + fcntl + close×3`
+
+**UNKNOWN（未结案）**：2026-12-03 记在同机的 19.13 → 3.77 µs（5.1×）本轮未复现；两轮无缓存
+基数也不同（19.13 对 23.63 µs），说明测量环境本身有漂移，不能只归因于 loader 版本
+（`59773c63` → `553be72a…`）。已观察到的可疑点：每个进程仍在写 rootfs 的
+`tmp/.nr-ident/<pid>`；`NR_SIGSYS_LOG` 指向 rootfs `tmp/nr-sigsys.log`；
+`/run/husk/mounts` 不存在（挂载表节流可能每次重试）。
+
+### 其余回归（FACT，本容器）
+
+| 项 | 结果 |
+|---|---|
+| `/sdcard` 词法折叠 | `mkdir -p …/fold2/sub` rc=0 且目录真的存在；`cd ..` 两级正常；`stat …/sub/..` 成功；`readlink -f …/./fold2/../fold2` 正常；`mkdir -p /sdcard/../../system/hack2` 仍 **EACCES**（安全性质未破） |
+| `env -i` | `env -i NR_ROOTFS=… NR_LD=… NR_LIBRARY_PATH=… /bin/sh -c 'echo ok'` → 存活，rc=0 |
+| Claude Code CLI | `claude --version` → `2.1.332 (Claude Code)` |
+| Firefox | `/opt/firefox/firefox` 5872 B 启动器 → `Mozilla Firefox 161.0` |
+| 默认浏览器 | `xdg-settings get default-web-browser` → `firefox.desktop`；来源是镜像级 `/etc/xdg/mimeapps.list`（`root:root 644`）里的 `text/html=firefox.desktop`，不是每次启动被 App 重写的用户文件 |
+| P0 权限收尾 | `~/.config/mimeapps.list` 为 `qwer:qwer 644`（不再是 App 侧补丁留下的 `666`） |
+
+### 未验证（NOT VERIFIED，写清楚不留白）
+
+- **Chromium / VSCode / Claude Desktop 起窗未在本容器重跑**：本容器 `/opt` 只有
+  `claude-code` / `firefox` / `node22`，Electron 系来自独立应用仓库（「更多应用」），这次没装。
+  §47 的结论仍以当时 PLE110 测试容器为准，不并入本次回归。
+- 门禁 A 整套未在 0.0.40 树上重跑。
