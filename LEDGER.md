@@ -2161,3 +2161,40 @@ assets 重新解包，因此全新初始化拿到的就是 `6ab9206b…`（INFER
 - 0.0.40 的完整设备门禁（`14-gate-a-acceptance.sh` 全量）**尚未重跑**，README 里的 38/0 仍是 0.0.39 证据。
 - `path-shim` 并发/符号链接竞争的定向压力测试未做。
 - 16K / 64K 页真机未验证（手里没有对应设备）。
+
+## §54 2026-12-06 · 静态 ELF 边界补测（RMX3357 / 天玑 / Android 13，loader `b95577d8`）
+
+审计把「静态 ELF」列为 P1 未结项。本轮不再靠推断，做了一个**可判定**的探针：
+guest 内 `gcc -static` 的 glibc 静态程序会 `Bad system call`，改用 NDK bionic 静态程序
+（`aarch64-linux-android24-clang -static`，`readelf -l` 无 `INTERP`）当探针，逐项验：
+
+| # | 场景 | 期望 | 实测 |
+|---|---|---|---|
+| 1 | 直接跑静态 ELF | 5 个 CA 变量齐全、文件可读 | **PASS**：`SSL_CERT_FILE`/`SSL_CERT_DIR`/`CODEX_CA_CERTIFICATE`/`REQUESTS_CA_BUNDLE`/`CURL_CA_BUNDLE` 全部指向 `$NR_ROOTFS/etc/ssl/certs/…`，`fopen` 读到 64 B，`opendir` OK |
+| 2 | `env -i`（空环境） | 仍然注入 | **PASS**：5 个变量照样在 —— 说明注入读的是加载器自己的状态，不依赖子进程 envp |
+| 3 | 用户显式指定 `SSL_CERT_FILE=/nonexistent` | 用户的值优先 | **PASS**：打印 `/nonexistent`，其余仍注入（与 `STATIC_REAL` 同一套"用户优先"语义） |
+| 4 | 反向：动态程序不该看到 | 0 条泄漏 | **PASS**：`env \| grep -c '^SSL_CERT\|^CODEX_CA'` = `0` |
+| 5 | `HOME` / `PWD` / `TMPDIR` 真实路径视图 | 前缀为 `$NR_ROOTFS` | **PASS**：`PWD=$NR_ROOTFS/home/qwer`、`TMPDIR=$NR_ROOTFS/tmp` |
+
+### 顺带挖出的第 6 条边界（此前只知道"静态 ELF 不翻译路径"）
+
+**glibc 静态程序在 Android 上直接被 seccomp 打死，`-static` 和 `-static-pie` 都一样：**
+
+```
+$ ~/statca ; echo $?     → Bad system call / rc=159   (128+31 = SIGSYS)
+$ ~/statca_pie ; echo $? → Bad system call
+$ ~/statca2 (bionic) ; echo $? → 0，正常打印
+```
+
+- **FACT**：`rc=159` 是 `SECCOMP_RET_KILL_PROCESS`，不是段错误，也不是路径问题。
+- **INFERENCE**：ChatGPT 自带的那个 287 MB `codex` 能跑，是因为它不是 glibc 静态
+  （Rust/musl 路线，启动 syscall 在 Android 白名单里）。
+- **结论**：execpolicy 能修静态 ELF 的**路径和证书**，修不了**seccomp**。
+  所以"静态 ELF 支持"这句话必须限定成「musl/Rust 类静态 ELF 可用；glibc 静态在 Android 上不可用」，
+  否则会有人拿 `gcc -static` 的二进制来试，然后以为是 Husk 的锅。
+
+### 仍未结
+- 具体是哪个 syscall 被 seccomp 杀（要找就得对静态二进制做 syscall 侧信道，
+  不能上 ptrace —— 项目硬约束）。当前只知道它发生在 glibc 启动早期。
+- 没验证：rootfs 缺 `ca-certificates` 时（`SSL_CERT_FILE` 指向不存在的文件）报什么错。
+  预期是 TLS 报"找不到信任锚"，而不是回落到系统库——**UNKNOWN，未测**。
