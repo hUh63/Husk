@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong>无 root，也能接近原生效率 —— 让真实的 glibc Linux 用户态，作为普通 Android 应用直接跑在内核上。</strong><br>
-  不是模拟器、不是虚拟机、也不是 PRoot —— 运行时零 <code>ptrace</code>、零 syscall 拦截，路径层缓存让密集 syscall 负载贴着原生走。
+  不是模拟器、不是虚拟机，也不是 PRoot —— 不做 <code>ptrace</code> 系统调用跟踪。路径接管全部在进程内完成（libc 符号层 + 20 个裸 syscall 号 + 装载期 GOT 改写），路径层缓存让密集 syscall 负载贴着原生走。
 </p>
 
 <p align="center">

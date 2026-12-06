@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong>Near-native speed without root — runs a real glibc Linux userland as an ordinary Android app, directly on the kernel.</strong><br>
-  Not an emulator, not a VM, not PRoot — zero <code>ptrace</code>, zero syscall interception, and a path-layer cache that keeps syscall-heavy workloads close to native.
+  Not an emulator, not a VM, not PRoot — no <code>ptrace</code> syscall tracing. Path handling is taken over entirely in-process (libc symbol layer + 20 raw syscall numbers + load-time GOT rewriting), with a path-layer cache that keeps syscall-heavy workloads close to native.
 </p>
 
 <p align="center">
