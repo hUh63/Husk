@@ -6567,11 +6567,14 @@ const CACHE_BIT_FDP: u8 = 2;
 const CACHE_BIT_PFD: u8 = 4;
 static CACHE_MASK: AtomicU8 = AtomicU8::new(0xFF);
 
-/// 性能缓存（父目录 fd、cwd、fd→路径、挂载表节流）默认关闭。
+/// 性能缓存（父目录 fd、cwd、fd→路径、挂载表节流）**默认关闭**，由宿主决定何时开。
 ///
-/// 这批缓存曾与全新容器首帧 SIGSEGV(139) 强相关，但尚未定位到具体哪一层；
-/// P0 先保证路径身份统一和桌面稳定，0.0.40 再用 `NR_PERF_CACHE=1` 按层做
-/// 真机实验。`NR_NOCACHE=1` 仍保留为强制关闭开关，优先级最高。
+/// 这批缓存曾与全新容器首帧 SIGSEGV(139) 强相关。0.0.40 的结论是：139 不是某一条缓存
+/// 单独造成的，而是当时那版 loader 把「快但会崩」的整批改动一起带回来了；修掉之后连续
+/// 3 次冷启动不再复现（`docs/BENCHMARKS.md`、`docs/RESULTS.md` 的 0.0.40 一节）。
+/// 保留默认 0 的理由不是「怕崩」，而是**第一轮桌面走非缓存路径做保守兜底**：
+/// 宿主 App 在预热标记落地后才每轮发 `NR_PERF_CACHE=7`。
+/// `NR_NOCACHE=1` 仍保留为强制关闭开关，优先级最高。
 unsafe fn cache_mask() -> u8 {
     match CACHE_MASK.load(Ordering::Relaxed) {
         0xFF => {

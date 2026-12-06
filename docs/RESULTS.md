@@ -74,6 +74,26 @@
 | 相机桌面预览 | 720p 上限 + AE 30fps + 6 缓冲 + 只取最新帧，实测 28.93 fps；观感未复测 | 总账 H60（2026-11-30） |
 | VA 资产入库 | `husk_drv_video.so` / `libva_node_shim.so` / `libgstvaapi.so` / `vainfo` 随包，安装幂等（`va installed=2`）；`vainfo` 仍 SIGSEGV | 总账 H62 |
 
+## 0.3. 0.0.40 真机验收（2026-12-06）
+
+本版主线是把进程间的约定从壳脚本搬进加载器。除特别标注外都跑在天玑 RMX3357（Mali-G77 MC9 /
+Android 13）上，高通侧另标。
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 路径缓存三层（RMX3357） | `stat` × 20,000，3 轮取最小：19.13 µs → **3.77 µs（5.1×）**；相对路径 21.23 → 3.82 µs；`getpid` 0.26 → 0.26 µs | `bench-20261202-interception` |
+| 路径缓存三层（PLE110） | 全新容器只改位掩码：`0`→22.73、`1`→15.94、`2`→15.77、`4`→16.20、`7`→15.67 µs（**1.45×**）；浅路径 12.16、深路径 15.56、`getpid` 0.19 | 2026-12-06 复测，`docs/BENCHMARKS.md` |
+| 冷启动 139 | 全新初始化后连续 3 次冷启动未复现；会话内 `NR_PERF_CACHE=7` 且无调试覆盖文件，说明走的是预热路径 | Linuxhub `docs/performance/path-shim.md`；总账 2026-12-05 |
+| `/sdcard` 的 `..` 与 `mkdir -p` | 树内折叠后放行、折出界仍拒绝；`mkdir -p` 真的建出目录，`cd ..` 与 `realpath` 正常 | `fe26a42` + 真机 |
+| `env -i` 清空环境 | 子进程不再被 Android seccomp 打死；`env -i NR_ROOTFS=… /bin/sh` 与整条 `env -i` 路径都活 | `17f1ba8` |
+| exec 策略统一 | 命令未手写 `--no-sandbox`，真机 cmdline 自动出现 `--no-sandbox --ozone-platform=wayland --disable-gpu` | `396-chromium-locale-fd-race-20261206` |
+| Chromium 150 | headless 5/5 `RC=0`，输出空 `<html>`；真窗口上屏；`file://` 页面 JS 改标题为 `Chromium JS OK 中文` | 同上 |
+| VSCode 1.149 / Claude Desktop 18.35 | 编辑保存 + 集成终端通过；Claude Desktop 进 `Claude for Linux` / `Get started` | `395-electron-fork-forkpty-20261206` |
+| 仍未验 | 真实网络网页、登录态、多标签、renderer/network 长稳、输入法/剪贴板/文件选择器 | — |
+
+**不并入这张表的**：门禁 A 的 38/38 是 `0.0.39` 树的结果（§0.2），0.0.40 没有重跑整套门禁，
+只跑了上表这几条线，不要把 38/38 记到 0.0.40 头上。
+
 ## 1. 最终发行树
 
 | 项目 | 结果 | 证据 |

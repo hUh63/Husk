@@ -305,20 +305,29 @@ docs/design/evidence/    每个结论对应的设备原始输出
 
 ## 当前状态
 
-仓库已发布 `0.0.39`（2026-12-01）。这一版的主线是**把运行时的两处「一直静默失效」修掉**，
-再让两端桌面各自跑完自己的验收：
+仓库已发布 `0.0.40`（2026-12-06）。这一版的主线是**把进程间的约定从壳脚本搬进加载器**：
 
-- **加载器开始读 guest 自己的 `/etc/ld.so.cache`**（此前一直在写、一直没人读）。两处根因一起修：
-  `_dl_load_cache_lookup` 直接 `bl` 读宿主的 `/etc/ld.so.cache`，以及 `husk-ldconfig` 的条目
-  排序与加载器二分查找要求的降序相反。
-- **`realpath()` / `dladdr()` 交出的路径规范化**。带 rootfs 前缀的路径不再只剥前缀返回，
-  软链照解；`dladdr` 不再把宿主路径和软链名原样交给上层——LibreOffice 就是被这一条卡死的
-  （`DeploymentException` → 修完 `soffice --version` 与 Writer 都正常）。
-- 天玑端 WD 桌面（HuskWD `0.1.8`）与高通端（`0.1.7-qcom`）同一发布页交付；桌面音频双向、
-  视频播放、浏览器内视频、VA 资产入库都已在真机收口。
+- **路径层三层缓存转正，并按层留开关。** `NR_PERF_CACHE` 改成位掩码（`1`=cwd、`2`=fd→路径、
+  `4`=父目录 fd、`7`=全开、`0`=全关）；`close` / `dup2` / `dup3` / `fcntl(F_DUPFD)` /
+  `close_range` 全部清对应项，因为 fd 号会被复用。宿主 App 采取**分阶段启用**：全新容器第一次
+  桌面发 `0`，`cache-warm.marker` 落地后每次发 `7`。
+- **沙箱策略与 Firefox 参数统一在 `execve` 注入。** 新增 `runtime/crates/path-shim/src/execpolicy.rs`，
+  不再依赖每个程序的壳脚本，因此不存在「外壳被绕过 → 参数丢失」的入口；加载器自身参数跨
+  `env -i` 传播。
+- **Chromium 系能起窗。** Chromium 150 / VSCode 1.149 / Claude Desktop 18.35 在同一运行时下
+  启动、出窗口、跑本地 JS；根因是 `access()` 的父目录检查二次反查了可能被并发复用的 fd
+  （`0813937`），外加 Electron 的 Wayland / MAC 读取路径。
+- **共享存储与空环境**：`/sdcard` 上的 `..` 改词法折叠（树内放行、折出界仍拒绝），`mkdir -p`
+  与子进程 cwd 恢复正常；`env -i` 清空环境后子进程不再被 Android seccomp 打死。
+- **上一版（`0.0.39`）的两条仍然有效**：加载器读 guest 自己的 `/etc/ld.so.cache`；
+  `realpath()` / `dladdr()` 交出规范化后的 guest 路径（LibreOffice 就是被这条卡死的）。
 
-`0.0.39` 树上的门禁 A 是 **38/38**（2026-12-01 实测），重复启动 **20/20** 每次 11–13 s 起到
-合成器、force-stop 后无残留。相机预览与标准 VA-API 1080p 仍是 FAIL，见「已知限制」。
+「缓存会不会认错路径」单独收口了三条：`stat` 成功后残留的 `errno=ENOENT`、父目录快路吃掉
+`AT_SYMLINK_NOFOLLOW`、fd 号复用命中旧项——每条都有真机证据，不是「看着没问题」。
+
+门禁 A 最近一次完整跑在 `0.0.39` 树上：**38/38**（2026-12-01），重复启动 **20/20** 每次 11–13 s
+起到合成器、force-stop 后无残留。`0.0.40` 的验收按「路径层 / Chromium 系 / 冷启动 139」三条线走，
+结果见 [`docs/RESULTS.md`](docs/RESULTS.md)；相机预览与标准 VA-API 1080p 仍是 FAIL，见「已知限制」。
 
 | 项目 | 结果 | 证据 |
 |---|---|---|
@@ -341,6 +350,9 @@ docs/design/evidence/    每个结论对应的设备原始输出
 | 桌面音频双向（两芯片） | `pw-top` R 2052 帧 quantum、ERR 0，麦克风回环 peak 413 | HuskWD `385` |
 | 音视频同步 | 端到端 ~107 ms，全程无累积漂移；残留 90 ms 是 HAL 地板 | HuskWD `386` |
 | 浏览器内视频 | Firefox 161 上 H.264 / VP9 都出画 | HuskWD `384` + Linuxhub `388` |
+| 路径缓存三层（0.0.40） | `stat` × 20,000：RMX3357 19.13 → **3.77 µs**（5.1×）；PLE110 22.73 → **15.67 µs**（1.45×） | `bench-20261202-interception` + 2026-12-06 复测 |
+| 冷启动 139（0.0.40） | 全新初始化后连续 3 次冷启动未复现；`stat` 走预热路径（`NR_PERF_CACHE=7`） | Linuxhub `docs/performance/path-shim.md`、总账 2026-12-05 |
+| Chromium / Electron（0.0.40） | Chromium 150 headless 5/5 `RC=0` 且真窗口上屏；VSCode 编辑+终端；Claude Desktop 进登录页 | `395-electron-fork-forkpty-20261206` / `396-chromium-locale-fd-race-20261206` |
 
 未在设备上复跑的项目继续写 UNVERIFIED；编译成功、驱动加载、element 注册都不会被当成功能
 通过。完整结果见 [`docs/RESULTS.md`](docs/RESULTS.md)。
@@ -349,6 +361,9 @@ docs/design/evidence/    每个结论对应的设备原始输出
 
 - **不是安全沙箱。** 静态 ELF、raw syscall 和不经过 loader 的进程不受路径替换控制；不要把
   Husk 用来隔离恶意代码。
+- **Chromium 系跑在 `--no-sandbox` + `--disable-gpu` 下。** 本机内核没有 userns，`--no-sandbox`
+  是硬性要求（由 `execpolicy` 在 `execve` 注入）；GPU 走软件光栅保底，网页视频 / WebGL / DRM
+  仍不正常。
 - **零拷贝要按链路分开说，不能一概而论。** WD 链路（推荐路径）是零回读：合成器在 guest 内
   直接画进 Android 侧 dmabuf，SurfaceFlinger 合成上屏。X11 过渡路径不是零拷贝：应用侧
   `AHardwareBuffer → SurfaceControl` 为零拷贝，但窗口内容进入 X server 要回读与拷贝，

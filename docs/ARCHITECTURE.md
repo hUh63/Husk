@@ -66,10 +66,29 @@ open("/etc/os-release")
 成本：**每走一个组件约 2 us**（父 fd + 名字的 `fstatat` 链）。实测见
 [RESULTS](RESULTS.md)：单组件 5.4 us vs 同机真实路径 2.9 us。
 
-优化的方向（未做）：以 `(父 fd, 名字)` 为键的解析缓存，目标是 1–2 us。
+### 4.1 三层缓存（0.0.40 起按分阶段启用）
+
+2026-12 之前这里写的是「优化的方向（未做）」。现在做了，做法不是给 `realpath` 加一个 memo，
+而是三条各自独立、能单独失效的缓存：
+
+| 位 | 缓存什么 | 何时失效 |
+|---|---|---|
+| `1` cwd | 当前工作目录的宿主路径 | `chdir` / `fchdir` 成功前后，以及任何结构改动 |
+| `2` fd → 路径 | 已解析过的 fd 对应的 guest 路径 | 该 fd 的 `close` / `dup2` / `dup3` / `fcntl(F_DUPFD)` / `close_range`（fd 号会被复用） |
+| `4` 父目录 fd | 最近命中的父目录（单槽快路） | 任何 rename / unlink / mkdir / mount；且快路不能吃掉 `AT_SYMLINK_NOFOLLOW` |
+
+开关是位掩码 `NR_PERF_CACHE`（`1|2|4`，`7` 全开，`0` 全关，`NR_NOCACHE=1` 优先级最高）；
+挂载表按 `NR_MNT_EVERY` 节流重读。**默认值仍是 0**，由宿主 App 分阶段打开：全新容器第一次桌面
+用 `0`（三缓存全关先起桌面），`cache-warm.marker` 落地后每次 `7`。为什么还要留这个保守兜底：
+这批缓存早期与全新容器首帧 SIGSEGV(139) 是同一件事的两面，2026-12-06 才确认解除
+（连续 3 次冷启动无 139），数字见 [BENCHMARKS](BENCHMARKS.md)。
 
 `execve` 特殊：认出 `PT_INTERP` 是动态解释器就改走同一个 loader，于是**子进程天然带 shim**，
 不需要任何环境变量或包装脚本。
+
+0.0.40 起，**沙箱策略与 Firefox 参数也在这条路上注入**（`path-shim/src/execpolicy.rs`）：
+按 ELF 特征与 `--type=` 判幂等，主进程补 `--no-sandbox` / `--ozone-platform=wayland`，
+`--type=` 子进程不重复补。策略因此不在壳脚本里，也就不存在「外壳被绕过 → 参数丢失」的入口。
 
 ## 5. 76 个介入名，为什么不是 45
 

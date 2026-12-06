@@ -1895,3 +1895,30 @@ overlay 槽采到 page 的黑底⇒黑板，两条都真机试过。要真折射
 - Debian Chromium 包目前只在测试容器；尚未 vendor 进 LinuxHub 初始化资产。
 - GPU 仍走 `--disable-gpu` 保底，不代表 ANGLE/硬件 GPU 已完成。
 - loader 已重新打进 APK 并完成覆盖安装回归；全新初始化尚未重跑。
+
+## §48 2026-12-06 · 0.0.40 发行：缓存转正、exec 策略统一、Chromium 系落地
+
+### 发行
+
+| 项 | 值 |
+|---|---|
+| tag | `v0.0.40`（annotated，注释主题 `Husk 0.0.40`） |
+| 资产 | `husk-arm64.tar.gz` 15,849,001 B · `husk-loader-0.0.40-aarch64.tar.gz` 240,370 B · `husk-0.0.40-source.tar.gz` 142,607,640 B · `SHA256SUMS` |
+| 出厂 loader | `553be72a…`（1,398,272 B），与 APK `assets/husk/arm64-v8a/libld.so` 同值 |
+| 审计 | `runtime boundary` / `runtime private paths` / `pipewire plugin` / `release naming` 全 PASS（tags=40 releases=40） |
+| 未重发 | rootfs —— 本版未改动它，仍用 `v0.0.39` 的 `husk-rootfs-ubuntu-24.04.tar.gz` |
+
+### 覆盖 §44.2 的 loader 口径
+
+§44.2 记的「当前 loader `a73703ab…`、默认关闭缓存、提速留到 0.0.40」是 2026-12-05 的快照，
+已被本版取代：
+
+- 出厂 loader `553be72a…`，三层缓存**可用且默认按分阶段启用**（宿主第一轮发 `0`，预热后发 `7`）。
+- `husk-su` 重编以去掉宿主路径字符串（`--remap-path-prefix=$HOME=/build/home`）：入口、段对齐
+  （`p_align=0x10000`）、字节数与旧二进制逐段一致，只有 panic location 从 `/Users/…` 变成
+  `/build/home/…`；包体因此通过 `audit-runtime-private-paths.sh`。
+
+### 仍未结案
+
+- 门禁 A 整套没有在 0.0.40 树上重跑（跑的是 §0.3 那几条线）。
+- Chromium 系的真实网络、登录态、多标签、长稳、输入法/剪贴板仍待验；GPU 仍走 `--disable-gpu`。
