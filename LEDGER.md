@@ -2116,3 +2116,48 @@ loader_sha256=6ab9206b…`。release 正文追加了「2026-12-06 资产刷新�
 **初始化会话**：`ensureInstalled()` 在每次会话/初始化开始时跑，按 `LOADER_SHA256` 决定是否从
 assets 重新解包，因此全新初始化拿到的就是 `6ab9206b…`（INFERENCE，来自代码路径；下一次
 全新初始化时按 §49 的方式复验一条 `static-elf|real-paths|<path>` 即可闭环）。
+
+## §53 2026-12-06 · v0.0.40 资产修订 r2：源码/二进制/loader/LinuxHub 四者同源 + CI 转绿
+
+### 起因
+外部审计（H-02）指出：release 的 `husk-0.0.40-source.tar.gz` 对应 tag `3c5161f`，而运行时资产是
+`b140b49` 重打的 —— 同一个版本号出现两种源码。这一条成立，是我 §52 明确记过"未重打"的欠账，
+不是审计误判。
+
+### 做了什么（全部在 `c14fe23`）
+
+| 资产 | SHA-256 | 说明 |
+|---|---|---|
+| `husk-arm64.tar.gz` | `2dbde37b…` | `make dist` 重打，`RUNTIME-IDENTITY` 记 `commit=c14fe23` |
+| `husk-loader-0.0.40-aarch64.tar.gz` | `2173825d…` | loader `b95577d8…`，INSTALL.txt 追加 r2 段 |
+| `husk-0.0.40-source-c14fe23.tar.gz` | `5b9664c7…` | `git archive` 于 `c14fe23`，前缀带提交号 |
+| `SHA256SUMS` | — | 三条齐 |
+
+旧的 `husk-0.0.40-source.tar.gz`（`3c5161f`）**已删除**，不留"同名不同源"的资产。
+
+### 本轮代码改动（`c14fe23`）
+1. **静态 ELF 注入 CA 变量**（`ExecEnv::prepare`）：`SSL_CERT_FILE` / `SSL_CERT_DIR` /
+   `CODEX_CA_CERTIFICATE` / `REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE` → `$NR_ROOTFS/etc/ssl/certs`。
+   根因：静态链接的 rustls 在 Android 上找不到信任锚，**每个** HTTPS 请求都以
+   `error sending request` 失败，上层表现是「重连中 / waiting for network」。
+   实测（PLE110 / SM8735 / Android 16）：补前必挂，补后同一份 codex 二进制回 `OK`（tokens 922）。
+2. **早退修正**：`sr_n > 0` 或 `ca_n > 0` 时不再走「无 GPU 槽位 + 无 PROPAGATE → no_augment」的短路。
+   旧代码下，没有 GPU 槽位的机器上静态 ELF 的真实路径视图会被静默丢掉。
+3. **rustfmt 归零**：`execpolicy.rs` / `lib.rs` 两处换行，CI 格式门禁从红转绿。
+
+### CI
+`c14fe23` 的 CI：**success**（Run 47596467816）。上一提交 `0006087` 是 failure（rustfmt）。
+
+### 外部审计里我核过的结论（供以后引用，别再重复判）
+- **成立**：H-02 资产错位（本条）、门禁 A 的 38/0 属于 0.0.39 树（`README:346` 自带标注）、
+  Chromium 用 `--disable-gpu`、16K 页未验证、`lib.rs` 约 2 万行。
+- **过期**：「静态 ELF 真机验收未完成」——2026-12-06 已在 PLE110 通过（真实路径视图 + CA）。
+  审计看不到这一层是因为它只读公开仓库，没在真机上跑。
+- **无证据**：「`execl/execle/execvp` 未完整覆盖」。`execvp`/`execvpe` 有实现
+  （`lib.rs:12260/12311`）；`execl`/`execle` 确实没有独立实现，但 glibc 内部走的是 libc 补丁那条路。
+  要判它就得分清"符号没 hook"和"调用走不到"，现在这条是猜，不是证据。
+
+### 未做（明确记录）
+- 0.0.40 的完整设备门禁（`14-gate-a-acceptance.sh` 全量）**尚未重跑**，README 里的 38/0 仍是 0.0.39 证据。
+- `path-shim` 并发/符号链接竞争的定向压力测试未做。
+- 16K / 64K 页真机未验证（手里没有对应设备）。
