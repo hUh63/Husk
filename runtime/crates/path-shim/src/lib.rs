@@ -1512,14 +1512,14 @@ unsafe fn dbgn(parts: &[&[u8]], v: i64) {
 const SYS_FSTAT: usize = 80;
 const S_IFMT: u32 = 0o170000;
 const S_IFDIR: u32 = 0o040000;
+const S_IFLNK: u32 = 0o120000;
 
 unsafe fn root_identity(fd: CInt) -> Option<(u64, u64)> {
     if fd < 0 {
         return None;
     }
-    if syscall4(SYS_FCNTL, fd as usize, F_GETFD, 0, 0) < 0 {
-        return None;
-    }
+    // 只留 fstat：fd 被关掉时它自己就返回 EBADF，号被复用则 dev/ino 对不上。
+    // 多打的那次 fcntl(F_GETFD) 每条路径调用都要付一次，是纯记账。
     let mut st = [0u8; 128];
     if syscall4(SYS_FSTAT, fd as usize, st.as_mut_ptr() as usize, 0, 0) < 0 {
         return None;
@@ -5013,12 +5013,48 @@ unsafe fn virt_open(p: &[u8], flags: CInt) -> Option<CInt> {
 
 // ------------------------------------------------------------- hard links
 //
-// Android refuses link(2) inside app data even between files the app owns
-// (SELinux, measured: EACCES with no shim involved). tar and dpkg do use hard
-// links, so the fallback is a byte copy plus the source mode. It is not a link -
-// link count and shared inode are lost - and it is reported once per process so
-// nobody mistakes it for the real thing.
+// Android refuses the real linkat() inside app data even between files the app
+// owns. tar, dpkg and pnpm do use hard links, so the fallback is a byte copy
+// plus the source mode. It is not a link - link count and shared inode are lost
+// - and it is reported once per process so nobody mistakes it for the real
+// thing.
+//
+// What the refusal already proves (2026-12-07): the kernel located both paths
+// (a name that did not resolve would answer ENOENT, and `ln` would fail loudly
+// instead of silently copying), the target directory is writable by us (the
+// copy creates a file in it with the same credentials) and the filesystem is
+// the app's private ext4/f2fs, which does support links. That leaves the LSM:
+// `security_inode_link` is answering EACCES. It is not the path translation and
+// it is not DAC, so no arrangement of host paths can make the call succeed -
+// only the su domain or a policy change can.
+//
+// `NR_LINK_STRICT=1` turns the fallback off so the kernel's own errno reaches
+// the caller. That is the only honest way to test "would a real link work
+// here?" without patching the loader; the default stays on because dpkg's
+// `status-old` backup and localedef's archive publish both depend on link()
+// succeeding.
 static LINK_COPY_NOTICED: AtomicBool = AtomicBool::new(false);
+/// Raw (negative) errno of the last refused linkat, so the one-line notice can
+/// name the actual cause instead of the vague "denied".
+static LINK_DENY: AtomicI32 = AtomicI32::new(0);
+
+unsafe fn link_strict() -> bool {
+    match env_lookup(b"NR_LINK_STRICT") {
+        Some(v) => v == b"1" || v == b"on" || v == b"yes",
+        None => false,
+    }
+}
+
+fn link_deny_reason(e: i32) -> &'static [u8] {
+    match e {
+        -13 => b"EACCES (SELinux file link; needs the su domain or a policy change)",
+        -1 => b"EPERM (fs.protected_hardlinks, or source uid is not ours)",
+        -18 => b"EXDEV (the two paths are on different mounts)",
+        -31 => b"EMLINK (link count limit)",
+        -26 => b"ETXTBSY",
+        _ => b"unexpected errno",
+    }
+}
 
 unsafe fn copy_file(ffd: CInt, from: *const CChar, tfd: CInt, to: *const CChar) -> Ssize {
     const O_WRONLY: CInt = 0o1;
@@ -5060,7 +5096,14 @@ unsafe fn copy_file(ffd: CInt, from: *const CChar, tfd: CInt, to: *const CChar) 
             rc::close(src);
             rc::close(dst);
             if !LINK_COPY_NOTICED.swap(true, Ordering::Relaxed) {
-                dbg(&[b"nrshim: hard link emulated by copy (kernel denies link in app data)\n"]);
+                let why = LINK_DENY.load(Ordering::Relaxed);
+                dbg(&[
+                    b"nrshim: hard link emulated by copy; linkat was refused with ",
+                    link_deny_reason(why),
+                    b", dst=",
+                    bytes(to),
+                    b"\n",
+                ]);
             }
             alias_register(tfd, id_dev, id_ino, to);
             return 0;
@@ -5494,10 +5537,15 @@ unsafe fn openat_inner(dirfd: CInt, path: *const CChar, flags: CInt, mode: CInt)
         let rfd = rootfd();
         if rfd >= 0 {
             let mut gp = [0u8; PATH_MAX];
-            let n = match abs_guest(path, &mut gp) {
+            let mut n = match abs_guest(path, &mut gp) {
                 Some(n) => n,
                 None => PATH_MAX,
             };
+            if flags & O_NOFOLLOW == 0 {
+                if let Some(m) = strip_real_if_symlink(&mut gp, n) {
+                    n = m;
+                }
+            }
             if n < PATH_MAX && flags & O_WRITEISH != 0 && path_is_ro(path) {
                 return set_errno(30);
             }
@@ -5812,6 +5860,92 @@ unsafe fn stat_like(path: *const CChar, st: *mut u8, flags: CInt) -> CInt {
     r
 }
 
+/// 「文本父目录 → 目录 fd」缓存 + 一条 `newfstatat`。
+///
+/// 返回 `Some(r)` = 这次已经给出答案（0 或 -1/errno），`None` = 调用方必须走
+/// 完整解析。最后一段是软链时只能用完整解析证明 `stat` 的答案，所以那条路返回
+/// `None`（软链作最终段在 stat 里很少见，走慢一次不影响大局）。
+unsafe fn stat_via_parent_cache(
+    rfd: CInt,
+    gp: &[u8],
+    st: *mut u8,
+    nofollow: bool,
+) -> Option<CInt> {
+    let n = gp.len();
+    if n <= 1 || !cache_on(CACHE_BIT_PFD) {
+        return None;
+    }
+    let mut cut = n;
+    while cut > 0 && gp[cut - 1] != b'/' {
+        cut -= 1;
+    }
+    if cut == 0 || cut >= n {
+        return None;
+    }
+    let namelen = n - cut;
+    if namelen >= 255 {
+        return None;
+    }
+    let dirlen = if cut <= 1 { 1 } else { cut - 1 };
+    let mut nm = [0u8; 256];
+    nm[..namelen].copy_from_slice(&gp[cut..n]);
+    let nf = AT_SYMLINK_NOFOLLOW as usize;
+
+    let cached = match pdc_get(&gp[..dirlen]) {
+        Some(fd) => Some(fd),
+        None => pfd_get(&gp[..dirlen]),
+    };
+    if let Some(pfd) = cached {
+        let r = ret_or_errno(syscall4(
+            SYS_NEWFSTATAT,
+            pfd as usize,
+            nm.as_ptr() as usize,
+            st as usize,
+            nf,
+        ));
+        if r == 0 {
+            let is_link = rd4u(st.add(16)) & S_IFMT == S_IFLNK;
+            if nofollow || !is_link {
+                own_patch_stat_path(st, gp);
+                return Some(0);
+            }
+        } else if nofollow {
+            return Some(r);
+        }
+        return None;
+    }
+
+    // 未命中：解析父目录（不跟最终段），成功就顺手把 fd 记进缓存。
+    let mut name = [0u8; 256];
+    let pfd = match rc::resolve_parent(rfd, gp, &mut name) {
+        Ok(fd) => fd,
+        Err(e) => return Some(set_errno(e)),
+    };
+    let r = ret_or_errno(syscall4(
+        SYS_NEWFSTATAT,
+        pfd as usize,
+        nm.as_ptr() as usize,
+        st as usize,
+        nf,
+    ));
+    let mut answer = None;
+    if r == 0 {
+        own_patch_stat_path(st, gp);
+        if nofollow || rd4u(st.add(16)) & S_IFMT != S_IFLNK {
+            let keep = syscall4(SYS_FCNTL, pfd as usize, F_DUPFD_CLOEXEC, 0, 0);
+            if keep >= 0 {
+                pfd_put(&gp[..dirlen], keep as CInt);
+                pdc_set(&gp[..dirlen], keep as CInt);
+            }
+            answer = Some(0);
+        }
+    } else if nofollow {
+        answer = Some(r);
+    }
+    syscall4(SYS_CLOSE, pfd as usize, 0, 0, 0);
+    answer
+}
+
 unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt {
     if path.is_null() {
         return set_errno(14);
@@ -5819,10 +5953,15 @@ unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt 
     let rfd = rootfd();
     if rfd >= 0 {
         let mut gp = [0u8; PATH_MAX];
-        let n = match abs_guest(path, &mut gp) {
+        let mut n = match abs_guest(path, &mut gp) {
             Some(n) => n,
             None => PATH_MAX,
         };
+        if flags & AT_SYMLINK_NOFOLLOW == 0 {
+            if let Some(m) = strip_real_if_symlink(&mut gp, n) {
+                n = m;
+            }
+        }
         let mut sysbuf = [0u8; PATH_MAX];
         if let Some(sn) = iio_sys_host(&gp[..n], &mut sysbuf) {
             return ret_or_errno(syscall4(
@@ -5883,60 +6022,19 @@ unsafe fn stat_like_inner(path: *const CChar, st: *mut u8, flags: CInt) -> CInt 
         // （bash/python 走别的入口反而对），LibreOffice 的 soffice 自定位循环一次
         // 都不执行 → `exec: /usr/bin/oosplash: not found`，Office 整个打不开。
         let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
-        let mut cut = n;
-        while cut > 0 && gp[cut - 1] != b'/' {
-            cut -= 1;
-        }
-        if nofollow && n > 1 && cut > 0 && cut < n && cache_on(CACHE_BIT_PFD) {
-            let dirlen = if cut <= 1 { 1 } else { cut - 1 };
-            let namelen = n - cut;
-            if namelen < 255 {
-                let fast = match pdc_get(&gp[..dirlen]) {
-                    Some(fd) => Some(fd),
-                    None => pfd_get(&gp[..dirlen]),
-                };
-                if let Some(pfd) = fast {
-                    let mut nm = [0u8; 256];
-                    nm[..namelen].copy_from_slice(&gp[cut..n]);
-                    let r = ret_or_errno(syscall4(
-                        SYS_NEWFSTATAT,
-                        pfd as usize,
-                        nm.as_ptr() as usize,
-                        st as usize,
-                        flags as usize,
-                    ));
-                    if r == 0 {
-                        own_patch_stat_path(st, &gp[..n]);
-                    }
-                    return r;
-                }
-                let mut name = [0u8; 256];
-                // 这里必须用**不跟随最终段**的解析：键是文本父目录，fd 也必须是
-                // 同一个文本父目录，否则缓存被写歪（见上）。
-                match rc::resolve_parent(rfd, &gp[..n], &mut name) {
-                    Ok(pfd) => {
-                        let r = ret_or_errno(syscall4(
-                            SYS_NEWFSTATAT,
-                            pfd as usize,
-                            name.as_ptr() as usize,
-                            st as usize,
-                            flags as usize,
-                        ));
-                        if r == 0 {
-                            own_patch_stat_path(st, &gp[..n]);
-                            // 留着父目录 fd，下一次同一目录的 stat 走上面的快路。
-                            let keep = syscall4(SYS_FCNTL, pfd as usize, F_DUPFD_CLOEXEC, 0, 0);
-                            if keep >= 0 {
-                                pfd_put(&gp[..dirlen], keep as CInt);
-                                pdc_set(&gp[..dirlen], keep as CInt);
-                            }
-                        }
-                        syscall4(SYS_CLOSE, pfd as usize, 0, 0, 0);
-                        return r;
-                    }
-                    Err(e) => return set_errno(e),
-                }
-            }
+        // 父目录缓存快路：一条 fstatat 顶掉「逐段 readlinkat 判软链 + 逐段 openat +
+        // 逐段 close + fstat」。strace -c 实测（2000 次 stat，缓存关）：一条 stat
+        // 要 33.6 条系统调用，其中 readlinkat 7.2（92% 返回 EINVAL = 这段不是软链）、
+        // openat 6.1、close 7.1；缓存全开也要 17.4 条。快路命中时只剩一条 newfstatat。
+        //
+        // 两种调用共用这条快路，判定不同：
+        //   * lstat（AT_SYMLINK_NOFOLLOW）：NOFOLLOW 的结果就是答案。
+        //   * stat：先用 NOFOLLOW 拿一次，`!S_ISLNK` 时它才等价于 stat；最后一段
+        //     真是软链才退回完整解析（跟链）。缓存键始终是「文本父目录」，值是
+        //     `rc::resolve_parent` 解析到的**父目录** fd（不跟最终段），所以不会把
+        //     链接目标的 fd 写成「/usr/bin」这个键（2026-12-05 soffice 那条 bug）。
+        if let Some(r) = stat_via_parent_cache(rfd, &gp[..n], st, nofollow) {
+            return r;
         }
         return match rc::resolve_fstat(rfd, &gp[..n], st, flags) {
             Ok(()) => {
@@ -6076,6 +6174,9 @@ pub unsafe extern "C" fn fstatat(
                     st as usize,
                     flags as usize,
                 ));
+            }
+            if let Some(r) = stat_single_rel(dirfd, bytes(path), &gp[..n], st, flags) {
+                return r;
             }
             return match rc::resolve_fstat(rfd, &gp[..n], st, flags) {
                 Ok(()) => {
@@ -6229,10 +6330,14 @@ unsafe fn access_inner(path: *const CChar, mode: CInt) -> CInt {
     let rfd = rootfd();
     if rfd >= 0 {
         let mut gp = [0u8; PATH_MAX];
-        let n = match abs_guest(path, &mut gp) {
+        let mut n = match abs_guest(path, &mut gp) {
             Some(n) => n,
             None => PATH_MAX,
         };
+        // access() 默认跟随软链，和 open/stat/statx 同一格。
+        if let Some(m) = strip_real_if_symlink(&mut gp, n) {
+            n = m;
+        }
         if let Some(_vn) = video_index(&gp[..n]) {
             return 0;
         }
@@ -6664,7 +6769,7 @@ unsafe fn cache_drop_fd(fd: CInt) {
 //
 // 只缓存目录 fd，不缓存 stat 结果——inode 内容始终由内核现算；任何结构改动
 // （rename/unlink/mkdir/…）会让整表失效，chdir 与挂载变化同理。
-const PFDC_MAX: usize = 16;
+const PFDC_MAX: usize = 64;
 const PFDC_KEY_MAX: usize = 192;
 const F_DUPFD_CLOEXEC: usize = 1030;
 static mut PFDC_FD: [CInt; PFDC_MAX] = [-1; PFDC_MAX];
@@ -6883,6 +6988,73 @@ enum DirfdRel {
 /// the guest-root resolver. `HostPass` is only returned for the explicit host
 /// trees above and means the relative path was lexically checked. Any other fd
 /// is denied: an inherited host fd must not become a namespace hole.
+/// 单组件相对路径直连（`git status` / `ls` / `dpkg` 的热路径）。
+///
+/// 实测 `git status` 1 万文件：10,388 次 `fstatat` **全部是单组件名字**
+/// （`"f00.txt"`、`"repo"`、`"commondir"`，一次带 `/` 的都没有），而每一次都
+/// 走了「拼绝对路径 → 逐段 readlinkat 判软链 → 逐段 openat → fstat」。这里把它们
+/// 压成一条内核调用。
+///
+/// 为什么敢直连：
+///   * 单组件 ⇒ 没有中间组件，`b836369` 那条「绝对目标软链按宿主根解析」的逃逸
+///     面不存在（那条只发生在中间组件上）。
+///   * 不含 `.` / `..` ⇒ 不可能爬出 dirfd 指向的目录。
+///   * 内核调用一律带 `AT_SYMLINK_NOFOLLOW`：最终段是软链时**不用**它的结果，
+///     直接回落到完整解析（跟链、按 guest 根钳制）。所以 lstat 原样返回，stat
+///     只在「最终段不是软链」时才拿它当答案 —— 那时两者本来就相等。
+///   * dirfd 是否真的在 guest 树内，由调用点先用 `dirfd_guest_path` 验过。
+///
+/// `NR_NOFAST=1` 关掉整条快路（同机 A/B 用）。
+unsafe fn stat_single_rel(
+    dirfd: CInt,
+    rel: &[u8],
+    gp: &[u8],
+    st: *mut u8,
+    flags: CInt,
+) -> Option<CInt> {
+    if !fastpath_on() || rel.is_empty() || rel.len() >= 255 {
+        return None;
+    }
+    if rel == b"." || rel == b".." || rel.contains(&b'/') {
+        return None;
+    }
+    if flags & AT_EMPTY_PATH != 0 || dirfd < 0 {
+        return None;
+    }
+    let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
+    let kern = if nofollow { flags } else { AT_SYMLINK_NOFOLLOW };
+    let r = ret_or_errno(syscall4(
+        SYS_NEWFSTATAT,
+        dirfd as usize,
+        rel.as_ptr() as usize,
+        st as usize,
+        kern as usize,
+    ));
+    if r != 0 {
+        // fd 失效 / 这一项不存在 / 中间目录被换掉：交给完整解析给权威答案。
+        return None;
+    }
+    if !nofollow && rd4u(st.add(16)) & S_IFMT == S_IFLNK {
+        return None;
+    }
+    own_patch_stat_path(st, gp);
+    Some(0)
+}
+
+/// 整个快路的总开关：默认开，`NR_NOFAST=1` 关（同机 A/B 不需要重打包）。
+static FASTPATH_OFF: AtomicU8 = AtomicU8::new(0);
+unsafe fn fastpath_on() -> bool {
+    match FASTPATH_OFF.load(Ordering::Relaxed) {
+        0 => {
+            let off = if env_lookup(b"NR_NOFAST").is_some() { 2u8 } else { 1u8 };
+            FASTPATH_OFF.store(off, Ordering::Relaxed);
+            off == 1
+        }
+        1 => true,
+        _ => false,
+    }
+}
+
 unsafe fn resolve_dirfd_rel(
     dirfd: CInt,
     rel: &[u8],
@@ -9019,6 +9191,10 @@ pub unsafe extern "C" fn link(old: *const CChar, new: *const CChar) -> CInt {
                 return r;
             }
             if r == -13 || r == -1 {
+                LINK_DENY.store(r as i32, Ordering::Relaxed);
+                if link_strict() {
+                    return r;
+                }
                 return copy_file(fa, pa, fb, pb);
             }
             r
@@ -9052,6 +9228,10 @@ pub unsafe extern "C" fn linkat(
         // Raw syscalls return -errno; errno itself is only written by the
         // wrappers, so the decision has to be made on the return value.
         if r == -13 || r == -1 {
+            LINK_DENY.store(r as i32, Ordering::Relaxed);
+            if link_strict() {
+                return r;
+            }
             return copy_file(fa, pa, fb, pb);
         }
         r
@@ -10074,7 +10254,15 @@ unsafe fn statx_inner(
     }
     if *path == b'/' as CChar {
         let mut gp = [0u8; PATH_MAX];
-        if let Some(n) = abs_guest(path, &mut gp) {
+        if let Some(mut n) = abs_guest(path, &mut gp) {
+            // coreutils >= 9、Chromium 全系先走 statx，不经过 newfstatat。
+            // 少这一处，`stat -L <宿主路径>/x`（x 是软链）仍然 ENOENT ——
+            // 实测 2026-12-08：`cat` 那条已通，`stat -L` 还报 ENOENT。
+            if flags & AT_SYMLINK_NOFOLLOW == 0 {
+                if let Some(m) = strip_real_if_symlink(&mut gp, n) {
+                    n = m;
+                }
+            }
             let mut sbuf = [0u8; PATH_MAX];
             if let Some(sn) = iio_sys_host(&gp[..n], &mut sbuf) {
                 return ret_or_errno(syscall5(
@@ -10181,6 +10369,59 @@ unsafe fn statx_inner(
 // is produced from the raw syscall and rewritten into the guest view. The guest
 // path is always shorter (the rootfs prefix is stripped).
 // ---------------------------------------------------------------------------
+/// 只在「真实宿主路径 **且** 最后一段是软链」这一格剥前缀，其它一律原样交内核。
+///
+/// 为什么只收这一格：把剥离放进 `abs_guest()` 是错的它——那是 exec / open /
+/// stat / 挂载表 / 起进程全都经过的总漏斗，改那里等于换了每一次程序启动的行为
+/// （2026-12-08 实测：桌面直接 139）。
+///
+/// 而证据只支持这一格：宿主路径 + 软链 + 跟随，内核会拿软链目标按 Android 的
+/// `/` 去解析，目标是 guest 绝对路径（apt 的 `apt-dpkg-install-*/00-*.deb`
+/// 指向 `/var/cache/apt/archives/…`），必然 ENOENT。普通文件、目录、exec 目标
+/// 都不是这个形状，也就一个字节都不动。
+unsafe fn strip_real_if_symlink(gp: &mut [u8; PATH_MAX], n: usize) -> Option<usize> {
+    if n == 0 || n >= PATH_MAX || !under_root(&gp[..n]) {
+        return None;
+    }
+    let mut z = [0u8; PATH_MAX];
+    z[..n].copy_from_slice(&gp[..n]);
+    z[n] = 0;
+    let mut st = [0u8; 128];
+    let r = syscall4(
+        SYS_NEWFSTATAT,
+        AT_FDCWD as usize,
+        z.as_ptr() as usize,
+        st.as_mut_ptr() as usize,
+        AT_SYMLINK_NOFOLLOW as usize,
+    );
+    if r != 0 || rd4u(st.as_ptr().add(16)) & S_IFMT != S_IFLNK {
+        return None;
+    }
+    real_to_guest_inplace(gp, n)
+}
+
+/// 就地剥掉 root 前缀（`ROOT_REAL` 或 `ROOT_ENV` 别名），把路径变成 guest 绝对路径。
+///
+/// 就地做，不额外占栈：`abs_guest` 的调用栈已经很深（`execve` 里光 PATH_MAX
+/// 缓冲就有四个），多一个 4 KiB 局部变量足以把深栈线程顶翻。
+unsafe fn real_to_guest_inplace(buf: &mut [u8; PATH_MAX], n: usize) -> Option<usize> {
+    let mut cut = 0usize;
+    let r = guest_root();
+    if r.len() > 1 && n > r.len() && &buf[..r.len()] == r && buf[r.len()] == b'/' {
+        cut = r.len();
+    } else if ROOT_ENV_LEN > 1 {
+        let e = core::slice::from_raw_parts(ROOT_ENV.as_ptr(), ROOT_ENV_LEN);
+        if e.len() > 1 && n > e.len() && &buf[..e.len()] == e && buf[e.len()] == b'/' {
+            cut = e.len();
+        }
+    }
+    if cut == 0 || cut >= n {
+        return None;
+    }
+    buf.copy_within(cut..n, 0);
+    Some(n - cut)
+}
+
 unsafe fn guest_path_from_real(real: &[u8], out: *mut u8, out_len: usize) -> Option<usize> {
     let root = guest_root();
     if root.len() > 1 && real.len() >= root.len() && &real[..root.len()] == root {
