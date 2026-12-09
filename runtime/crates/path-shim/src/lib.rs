@@ -5865,12 +5865,7 @@ unsafe fn stat_like(path: *const CChar, st: *mut u8, flags: CInt) -> CInt {
 /// 返回 `Some(r)` = 这次已经给出答案（0 或 -1/errno），`None` = 调用方必须走
 /// 完整解析。最后一段是软链时只能用完整解析证明 `stat` 的答案，所以那条路返回
 /// `None`（软链作最终段在 stat 里很少见，走慢一次不影响大局）。
-unsafe fn stat_via_parent_cache(
-    rfd: CInt,
-    gp: &[u8],
-    st: *mut u8,
-    nofollow: bool,
-) -> Option<CInt> {
+unsafe fn stat_via_parent_cache(rfd: CInt, gp: &[u8], st: *mut u8, nofollow: bool) -> Option<CInt> {
     let n = gp.len();
     if n <= 1 || !cache_on(CACHE_BIT_PFD) {
         return None;
@@ -7046,7 +7041,11 @@ static FASTPATH_OFF: AtomicU8 = AtomicU8::new(0);
 unsafe fn fastpath_on() -> bool {
     match FASTPATH_OFF.load(Ordering::Relaxed) {
         0 => {
-            let off = if env_lookup(b"NR_NOFAST").is_some() { 2u8 } else { 1u8 };
+            let off = if env_lookup(b"NR_NOFAST").is_some() {
+                2u8
+            } else {
+                1u8
+            };
             FASTPATH_OFF.store(off, Ordering::Relaxed);
             off == 1
         }
